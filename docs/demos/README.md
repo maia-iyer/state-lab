@@ -6,6 +6,7 @@ A **demo** is a self-contained directory.
 | Track | What it explores | Demos |
 | ----- | ---------------- | ----- |
 | [`subagents/`](subagents/) | Dispatching subagent work and the state it carries | 1 |
+| [`sandboxing/`](sandboxing/) | What a sandbox may do on the user's behalf without holding the user's credentials | 1 |
 
 <!-- One row per track. -->
 
