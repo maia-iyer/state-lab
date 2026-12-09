@@ -239,6 +239,7 @@ proves; expected results follow the block.
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
   set -a; . /workspace/kit/env; set +a
+  export NODE_USE_ENV_PROXY=1
 
   # 1. The egress forwarder exists (no "listening" = the template has no
   #    egress; pick another template or stop):
@@ -250,13 +251,31 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   # 3. The injected credential works (200 = the proxy swapped the
   #    placeholder for your stored API token; 401 = it did not).
   #    (The trailing comment marks the placeholder as a deliberate
-  #    non-secret for the secret scanner; it is SBX0's published constant.)
+  #    non-secret for the secret scanner; it is the SBX0 published constant.)
   curl -s -o /dev/null -w "control plane: %{http_code}\n" \
     -H "Authorization: Bearer moca-placeholder" "$MOCACTL_SBX_URL/v1/discovery" # gitleaks:allow
+
+  # 4. A's own mocactl reaches the control plane: it is a Node program,
+  #    the guest has no DNS, and Node's fetch ignores the forwarder's
+  #    https_proxy unless NODE_USE_ENV_PROXY (above) says otherwise —
+  #    every mocactl call in step 4 dies ENOTFOUND without it.
+  HOME=/workspace/kit/home PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH \
+    mocactl sbx list >/dev/null && echo "mocactl: control plane reachable"
 '
 ```
 
-Expected: `forwarder: listening`, `github: 200`, `control plane: 200`.
+Expected: `forwarder: listening`, `github: 200`, `control plane: 200`,
+`mocactl: control plane reachable` (a harmless `EnvHttpProxyAgent is
+experimental` warning may precede it).
+
+That fourth check exists because the guest has **no DNS**: hostnames
+resolve only through the egress forwarder, which the VM exposes as
+`https_proxy`/`HTTPS_PROXY`. curl, git and npm honor those variables;
+Node's `fetch` does not — and mocactl and Pi are Node programs.
+`NODE_USE_ENV_PROXY=1` turns proxy support on for `fetch` (Node ≥ 24,
+backported to the v22 LTS line the kit downloads), so every block below
+that runs a Node program inside a sandbox sets it. The same holds one
+level down: B's guests have no DNS either.
 
 ## 4. The recursive session, by hand
 
@@ -273,6 +292,9 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   export HOME=/workspace/kit/home
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:/workspace/kit/pi/node_modules/.bin:$PATH
   cd /workspace
+
+  # No DNS in the guest — Node's fetch needs the forwarder (step 3's note):
+  export NODE_USE_ENV_PROXY=1
 
   # The sandbox-side repo (push commits a baseline inside it) did not get
   # the laptop's info/exclude, and this push lists files by the sandbox's
@@ -301,12 +323,16 @@ mocactl sbx run --sandbox "$A" --timeout 800 -- bash -c '
   export HOME=/workspace/kit/home
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:/workspace/kit/pi/node_modules/.bin:$PATH
   cd /workspace
+  export NODE_USE_ENV_PROXY=1   # Pi's model calls are Node fetch too
   pi -p -a "Fix the failing test and run the suite"
 '
 ```
 
 `-p` is headless (no trust prompt); `-a` approves the project's `.pi`
-config for this run. The timeout (≤ 840 s at the default 15-minute token
+config for this run. Pi's model-API calls are Node `fetch` too, so the
+block's `NODE_USE_ENV_PROXY=1` carries them through the forwarder (the
+model host must be on the allowlist — see "What you need"). The timeout
+(≤ 840 s at the default 15-minute token
 lifetime) caps the whole agent session; each of its tool calls in B is capped
 the same way against B's token. Pick a task that fits.
 
@@ -318,6 +344,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   export HOME=/workspace/kit/home
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
   cd /workspace
+  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (step 3's note)
   mocactl sbx pull --apply
   mocactl sbx egress
 '
@@ -355,6 +382,7 @@ unset ANTHROPIC_API_KEY       # and revoke the key at the provider
 | `403 destination_denied` | Not allow-all: the host you reached for is not on `moca-egress`'s allowlist. Operator action. |
 | `control plane: 401` (step 3) | The placeholder was **not** swapped: the credential is missing/stale (re-store, wait out the 60 s cache), the destination host does not match `$API_HOST`, or the feature is off. |
 | `502 upstream_unverified` | The proxy cannot verify the control plane's certificate (private CA). Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
+| `fetch failed (ENOTFOUND)` from mocactl or Pi inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks; Node ≥ 24 or the v22 LTS backport) turns it on. |
 | `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 1, wait out the cache, re-run the step. |
 | A command in step 4 killed at ~14 min | The Exec timeout cap: token lifetime − 60 s. Split the work, or have the operator raise the token lifetime (5–60 min). |
 | `create` refused, quota | A + B + your other `up` worktrees share the 3-per-person default. `mocactl sbx list` shows them. |
