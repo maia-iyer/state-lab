@@ -200,7 +200,9 @@ echo "A = $A"
 # Load the kit (put sends any size, in 14 MiB parts, and writes under
 # /workspace, so each destination mirrors its kit path). The directories
 # must exist first — the kit is excluded from push, so nothing else made them:
-mocactl sbx run --sandbox "$A" -- 'mkdir -p /workspace/kit/bin /workspace/kit/home/.config/mocactl'
+# Make the kit's directories (run quotes each argument, so a compound
+# command goes through sh -c — see the note below):
+mocactl sbx run --sandbox "$A" -- sh -c 'mkdir -p /workspace/kit/bin /workspace/kit/home/.config/mocactl'
 mocactl sbx put kit/node.tar.xz --sandbox "$A" --fromfile kit/node.tar.xz
 mocactl sbx put kit/mocactl.mjs --sandbox "$A" --fromfile kit/mocactl.mjs
 mocactl sbx put kit/bin/mocactl --sandbox "$A" --fromfile kit/bin/mocactl
@@ -209,7 +211,9 @@ mocactl sbx put kit/home/.config/mocactl/sbx-auth.json --sandbox "$A" \
   --fromfile kit/home/.config/mocactl/sbx-auth.json
 
 # Unpack Node — the template has no xz binary, so python3's stdlib (tarfile
-# + lzma) does the unpacking instead:
+# + lzma) does the unpacking instead. Expect a RuntimeWarning from tarfile
+# (exploit hardening on RHEL-family Python): it clears some mode bits, so
+# the node binary gets its exec bit back afterwards:
 mocactl sbx run --sandbox "$A" -- bash -c '
   set -e
   python3 - <<PY
@@ -217,12 +221,20 @@ import tarfile
 tarfile.open("/workspace/kit/node.tar.xz").extractall("/workspace/kit")
 PY
   mv /workspace/kit/node-v22* /workspace/kit/node
-  chmod +x /workspace/kit/bin/mocactl   # put writes files without the exec bit
+  chmod +x /workspace/kit/node/bin/node   # hardened tarfile may clear exec bits
+  chmod +x /workspace/kit/bin/mocactl     # put writes files without the exec bit
 '
 ```
 
 Each `run` (and `put`) is one command in a **fresh VM**; only `/workspace`
 persists between them. That is why the kit lives under `/workspace/kit`.
+
+Note the quoting rule the blocks above follow: `run -- CMD…` passes each
+argument as its own word — it runs *exactly* what you type — so anything
+with spaces, pipes, variables or globs must go through `sh -c '…'` (or
+`bash -c '…'`, as the preflight and step 4 do). A single-quoted command
+string like `-- 'mkdir -p a b'` is one argument, and the guest tries to
+execute the whole string as one command name.
 
 Now the preflight that needed a guest, all inside A. Each line names what it
 proves; expected results follow the block.

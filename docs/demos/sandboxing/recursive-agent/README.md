@@ -19,6 +19,10 @@ Your command ran in a sandbox; the agent it started runs in a second sandbox;
 that agent's commands run in a third. `mocactl` works identically at every
 level.
 
+> Prefer to strip the agent out? [`no-agent.md`](no-agent.md) runs the same
+> recursion with plain hand-run commands — and puts no secret of any kind
+> in a guest.
+
 **The credential story is the point.** Nothing here puts a long-lived
 credential in a guest:
 
@@ -40,8 +44,15 @@ is future work; this demo documents the boundary, not the destination.
 
 Everything below is run **by hand**: each block is one copy-paste command on
 your laptop (or, where marked, inside a sandbox). No wrapper scripts. Run
-the laptop blocks in **one shell** — the `$VARIABLES` set along the way
-(`$REPO`, `$TEMPLATE`, `$API_HOST`, `$A`) are reused by later blocks.
+the laptop blocks in **one shell, from this directory** — the
+`$VARIABLES` set along the way (`$ROOT`, `$TEMPLATE`, `$API_HOST`, `$A`)
+are reused by later blocks.
+
+One path rule to know: `mocactl` resolves everything to the **git
+work-tree root** — it pushes the whole tree from there, and writes its
+`.sbx/` binding there — no matter which subdirectory you are in. So the
+blocks below capture the root once (`$ROOT`, step 0) and use it wherever a
+laptop-side path needs to line up with where mocactl actually put things.
 
 ## What you need
 
@@ -50,8 +61,10 @@ On the laptop:
 - `mocactl`, logged in to the sandbox service
   (`mocactl sbx login --control-plane-url https://<api-host>`, done once).
 - `jq`.
-- A small git repository to work on — a failing test the agent can fix is a
-  good demo task. Call it `$REPO` below.
+- A git work tree to work in — this demo assumes you run every laptop
+  block from this directory; the tree can be any repo (a failing test the
+  agent can fix is a good demo task). mocactl pushes the whole work tree,
+  not just this directory.
 - An Anthropic API key (or whichever model provider your `pi` uses) in
   `$ANTHROPIC_API_KEY`.
 
@@ -62,8 +75,8 @@ On the sandbox service instance (verified in step 0, not assumed):
 - **Allow-all egress** (`MOCA_EGRESS_ALLOW="*"`), or at minimum the
   control-plane API host, the exec host, the model API host, the npm registry
   and nodejs.org allowlisted.
-- An **egress-enabled template** (a template whose guests have the loopback
-  forwarder on `127.0.0.1:3128`).
+- An **egress-enabled template** — the default, on most deployments (this
+  step verifies it).
 
 ## 0. Preflight — verify, don't assume
 
@@ -72,9 +85,14 @@ On the sandbox service instance (verified in step 0, not assumed):
 # the operator must enable it before this demo can work.
 mocactl sbx credentials presets
 
-# Templates you can create A from. Note one with egress (the default
-# template on most deployments has it); note its id as $TEMPLATE below.
+# Templates you can create A from. Confirm the default template has
+# egress (the Egress column) — this is what A and B boot from:
 mocactl sbx templates list
+TEMPLATE=default
+
+# mocactl's pushes and bindings live at the git work-tree root; capture it
+# once (works from any subdirectory of the tree):
+ROOT=$(git rev-parse --show-toplevel)
 ```
 
 The remaining preflight runs inside a sandbox, so it happens in step 3, right
@@ -108,11 +126,10 @@ so the very first request after a re-store may still carry the old one.
 
 ## 2. Assemble the agent kit (laptop, once)
 
-Everything A's guest needs that its template lacks. Keep it in `$REPO/kit/`
-(the next step keeps `kit/` out of every push and pull).
+Everything A's guest needs that its template lacks. Keep it in `kit/` **in
+this directory** (the next step keeps `kit/` out of every push and pull).
 
 ```bash
-cd "$REPO"
 mkdir -p kit/home/.config/mocactl kit/bin
 
 # Node 22+ for the guest (x86_64; check `uname -m` inside a sandbox if unsure).
@@ -160,18 +177,24 @@ chmod 600 kit/env
 ## 3. Sandbox A — create, load the kit, verify
 
 ```bash
-# Keep the kit out of push and pull (yours only, never committed):
-echo 'kit/' >> .git/info/exclude
+# Keep the kit out of push and pull (yours only, never committed). Use the
+# git dir, not a relative .git/ — from this subdirectory .git/ does not
+# exist:
+echo 'kit/' >> "$(git rev-parse --git-dir)/info/exclude"
 
-# A, holding the repo:
+# A. mocactl pushes the whole work tree from $ROOT and binds there — read
+# the id from there too (it also writes agent-config.json, harness configs
+# for sandboxes; this demo configures Pi by hand, so ignore it):
 mocactl sbx up --template "$TEMPLATE"
-A=$(jq -r .id .sbx/sandbox.json)
+A=$(jq -r .id "$ROOT/.sbx/sandbox.json")
 echo "A = $A"
 
 # Load the kit (put sends any size, in 14 MiB parts, and writes under
 # /workspace, so each destination mirrors its kit path). The directories
 # must exist first — the kit is excluded from push, so nothing else made them:
-mocactl sbx run --sandbox "$A" -- 'mkdir -p /workspace/kit/bin /workspace/kit/home/.config/mocactl'
+# Make the kit's directories (run quotes each argument, so a compound
+# command goes through sh -c — see the note below):
+mocactl sbx run --sandbox "$A" -- sh -c 'mkdir -p /workspace/kit/bin /workspace/kit/home/.config/mocactl'
 mocactl sbx put kit/node.tar.xz --sandbox "$A" --fromfile kit/node.tar.xz
 mocactl sbx put kit/mocactl.mjs --sandbox "$A" --fromfile kit/mocactl.mjs
 mocactl sbx put kit/bin/mocactl --sandbox "$A" --fromfile kit/bin/mocactl
@@ -179,14 +202,22 @@ mocactl sbx put kit/env --sandbox "$A" --fromfile kit/env
 mocactl sbx put kit/home/.config/mocactl/sbx-auth.json --sandbox "$A" \
   --fromfile kit/home/.config/mocactl/sbx-auth.json
 
-# Unpack Node, and install Pi from the npm registry (egress is verified in
-# the next check; if your instance's allowlist has no registry, copy your
-# laptop's pi install in as a tarball instead):
+# Unpack Node — the template has no xz binary, so python3's stdlib (tarfile
+# + lzma) does the unpacking instead. Expect a RuntimeWarning from tarfile
+# (exploit hardening on RHEL-family Python): it clears some mode bits, so
+# the node binary gets its exec bit back afterwards — then install Pi from
+# the npm registry (egress is verified in the next check; if your
+# instance's allowlist has no registry, copy your laptop's pi install in
+# as a tarball instead):
 mocactl sbx run --sandbox "$A" -- bash -c '
   set -e
-  tar xJf /workspace/kit/node.tar.xz -C /workspace/kit
+  python3 - <<PY
+import tarfile
+tarfile.open("/workspace/kit/node.tar.xz").extractall("/workspace/kit")
+PY
   mv /workspace/kit/node-v22* /workspace/kit/node
-  chmod +x /workspace/kit/bin/mocactl   # put writes files without the exec bit
+  chmod +x /workspace/kit/node/bin/node   # hardened tarfile may clear exec bits
+  chmod +x /workspace/kit/bin/mocactl     # put writes files without the exec bit
   export PATH=/workspace/kit/node/bin:$PATH
   npm install --prefix /workspace/kit/pi @earendil-works/pi-coding-agent
 '
@@ -194,6 +225,13 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 
 Each `run` (and `put`) is one command in a **fresh VM**; only `/workspace`
 persists between them. That is why the kit lives under `/workspace/kit`.
+
+Note the quoting rule the blocks above follow: `run -- CMD…` passes each
+argument as its own word — it runs *exactly* what you type — so anything
+with spaces, pipes, variables or globs must go through `sh -c '…'` (or
+`bash -c '…'`, as the preflight and step 4 do). A single-quoted command
+string like `-- 'mkdir -p a b'` is one argument, and the guest tries to
+execute the whole string as one command name.
 
 Now the preflight that needed a guest, all inside A. Each line names what it
 proves; expected results follow the block.
@@ -292,9 +330,8 @@ the innermost sandbox.
 ## 5. Bring the work home
 
 ```bash
-cd "$REPO"
 mocactl sbx pull --apply      # A's changes, as a patch against your baseline
-git diff                      # the agent's work, now on your laptop
+git -C "$ROOT" diff           # the agent's work, now on your laptop
 ```
 
 Two chained patches: B → A → laptop. `.sbx/` (A's binding to B, your
@@ -303,7 +340,7 @@ binding to A) is never pushed or pulled, so nothing repoints.
 ## Teardown
 
 ```bash
-mocactl sbx rm                # in $REPO: A (checks for unpulled changes first)
+mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
 mocactl sbx rm <B>            # B, by the id noted in 4a (or: mocactl sbx list)
 mocactl sbx credentials delete sbx-cp
 unset ANTHROPIC_API_KEY       # and revoke the key at the provider
@@ -330,9 +367,9 @@ unset ANTHROPIC_API_KEY       # and revoke the key at the provider
   calls as you, with no on-behalf-of principal. A narrowed, attributed grant
   ("may create sandboxes in template X") is the credential story still to be
   built — the shape is sketched in moca's ADR-0050 phase 2.
-- **Templates from inside.** On v0.12.0, template *creation* is
-  operator-declared; the inner mocactl can only use templates that already
-  exist.
+- **Templates from inside.** A sandbox's mocactl can only use templates
+  that already exist; template *creation* is a laptop-side (or operator)
+  affair — see `no-agent.md`'s appendix.
 - **A resident agent.** Every process in A dies with its command; the agent
   runs within one Exec. `lease+processes` (which could host a long-lived
   inner service) is off pending its security review.
