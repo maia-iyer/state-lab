@@ -332,8 +332,10 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 
   export NODE_USE_ENV_PROXY=1   # the inner mocactl is Node fetch (step 3)
   mocactl sbx run -- bash -c "
-    cd /workspace
-    # Your work, in B. For example:
+    cd /workspace/docs/demos/sandboxing/recursive-agent
+    # Your work, in B. This demo ships a tiny suite (run-tests.sh) in
+    # this directory of the repo B was pushed; swap the block for your
+    # own task when your tree is a different repo:
     echo done-in-B > note.txt
     ./run-tests.sh 2>&1 | tail -20
   "
