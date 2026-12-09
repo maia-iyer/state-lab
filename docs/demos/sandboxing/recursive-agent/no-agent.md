@@ -42,8 +42,15 @@ is future work; this demo documents the boundary, not the destination.
 
 Everything below is run **by hand**: each block is one copy-paste command on
 your laptop (or, where marked, inside a sandbox). No wrapper scripts. Run
-the laptop blocks in **one shell** — the `$VARIABLES` set along the way
-(`$REPO`, `$TEMPLATE`, `$API_HOST`, `$A`) are reused by later blocks.
+the laptop blocks in **one shell, from this directory** — the
+`$VARIABLES` set along the way (`$ROOT`, `$TEMPLATE`, `$API_HOST`, `$A`)
+are reused by later blocks.
+
+One path rule to know: `mocactl` resolves everything to the **git
+work-tree root** — it pushes the whole tree from there, and writes its
+`.sbx/` binding there — no matter which subdirectory you are in. So the
+blocks below capture the root once (`$ROOT`, step 0) and use it wherever a
+laptop-side path needs to line up with where mocactl actually put things.
 
 ## What you need
 
@@ -52,8 +59,10 @@ On the laptop:
 - `mocactl`, logged in to the sandbox service
   (`mocactl sbx login --control-plane-url https://<api-host>`, done once).
 - `jq`.
-- A small git repository to work on — anything with a build or test command
-  is a good demo task. Call it `$REPO` below.
+- A git work tree to work in — this demo assumes you run every laptop
+  block from this directory; the tree can be any repo (anything with a
+  build or test command is a good demo task). mocactl pushes the whole
+  work tree, not just this directory.
 
 That's it. No model API key — there is no agent.
 
@@ -90,6 +99,10 @@ mocactl sbx credentials presets
 # what A and B boot from:
 mocactl sbx templates list
 TEMPLATE=default
+
+# mocactl's pushes and bindings live at the git work-tree root; capture it
+# once (works from any subdirectory of the tree):
+ROOT=$(git rev-parse --show-toplevel)
 ```
 
 The remaining preflight runs inside a sandbox, so it happens in step 3, right
@@ -123,11 +136,10 @@ so the very first request after a re-store may still carry the old one.
 
 ## 2. Assemble the kit (laptop, once)
 
-Everything A's guest needs that its template lacks. Keep it in `$REPO/kit/`
-(the next step keeps `kit/` out of every push and pull).
+Everything A's guest needs that its template lacks. Keep it in `kit/` **in
+this directory** (the next step keeps `kit/` out of every push and pull).
 
 ```bash
-cd "$REPO"
 mkdir -p kit/home/.config/mocactl kit/bin
 
 # Node 22+ for the guest (x86_64; check `uname -m` inside a sandbox if unsure).
@@ -173,12 +185,16 @@ EOF
 ## 3. Sandbox A — create, load the kit, verify
 
 ```bash
-# Keep the kit out of push and pull (yours only, never committed):
-echo 'kit/' >> .git/info/exclude
+# Keep the kit out of push and pull (yours only, never committed). Use the
+# git dir, not a relative .git/ — from this subdirectory .git/ does not
+# exist:
+echo 'kit/' >> "$(git rev-parse --git-dir)/info/exclude"
 
-# A, holding the repo:
+# A. mocactl pushes the whole work tree from $ROOT and binds there — read
+# the id from there too (it also writes agent-config.json, harness configs
+# for sandboxes; this demo has no agent, so ignore it):
 mocactl sbx up --template "$TEMPLATE"
-A=$(jq -r .id .sbx/sandbox.json)
+A=$(jq -r .id "$ROOT/.sbx/sandbox.json")
 echo "A = $A"
 
 # Load the kit (put sends any size, in 14 MiB parts, and writes under
@@ -192,10 +208,14 @@ mocactl sbx put kit/env --sandbox "$A" --fromfile kit/env
 mocactl sbx put kit/home/.config/mocactl/sbx-auth.json --sandbox "$A" \
   --fromfile kit/home/.config/mocactl/sbx-auth.json
 
-# Unpack Node:
+# Unpack Node — the template has no xz binary, so python3's stdlib (tarfile
+# + lzma) does the unpacking instead:
 mocactl sbx run --sandbox "$A" -- bash -c '
   set -e
-  tar xJf /workspace/kit/node.tar.xz -C /workspace/kit
+  python3 - <<PY
+import tarfile
+tarfile.open("/workspace/kit/node.tar.xz").extractall("/workspace/kit")
+PY
   mv /workspace/kit/node-v22* /workspace/kit/node
   chmod +x /workspace/kit/bin/mocactl   # put writes files without the exec bit
 '
@@ -304,9 +324,8 @@ the innermost sandbox.
 ## 5. Bring the work home
 
 ```bash
-cd "$REPO"
 mocactl sbx pull --apply      # A's changes, as a patch against your baseline
-git diff                      # the work done in B, now on your laptop
+git -C "$ROOT" diff           # the work done in B, now on your laptop
 ```
 
 Two chained patches: B → A → laptop. `.sbx/` (A's binding to B, your
@@ -315,7 +334,7 @@ binding to A) is never pushed or pulled, so nothing repoints.
 ## Teardown
 
 ```bash
-mocactl sbx rm                # in $REPO: A (checks for unpulled changes first)
+mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
 mocactl sbx rm <B>            # B, by id from `mocactl sbx list`
 mocactl sbx credentials delete sbx-cp
 ```
