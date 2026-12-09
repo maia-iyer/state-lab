@@ -234,7 +234,10 @@ argument as its own word — it runs *exactly* what you type — so anything
 with spaces, pipes, variables or globs must go through `sh -c '…'` (or
 `bash -c '…'`, as the preflight and step 4 do). A single-quoted command
 string like `-- 'mkdir -p a b'` is one argument, and the guest tries to
-execute the whole string as one command name.
+execute the whole string as one command name. For the same reason, the
+comments inside those single-quoted blocks are written without
+apostrophes: to the laptop shell an apostrophe ends the quote, silently
+truncating the script — or hanging the prompt on an unmatched one.
 
 Now the preflight that needed a guest, all inside A. Each line names what it
 proves; expected results follow the block.
@@ -258,8 +261,8 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   curl -s -o /dev/null -w "control plane: %{http_code}\n" \
     -H "Authorization: Bearer moca-placeholder" "$MOCACTL_SBX_URL/v1/discovery" # gitleaks:allow
 
-  # 4. A's own mocactl reaches the control plane: it is a Node program,
-  #    the guest has no DNS, and Node's fetch ignores the forwarder's
+  # 4. The mocactl in A reaches the control plane: it is a Node program,
+  #    the guest has no DNS, and Node fetch ignores the forwarder
   #    https_proxy unless NODE_USE_ENV_PROXY (above) says otherwise —
   #    every mocactl call in step 4 dies ENOTFOUND without it.
   HOME=/workspace/kit/home PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH \
@@ -296,13 +299,13 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
   cd /workspace
 
-  # No DNS in the guest — Node's fetch needs the forwarder (step 3's note):
+  # No DNS in the guest — Node fetch needs the forwarder (see step 3):
   export NODE_USE_ENV_PROXY=1
 
   # The sandbox-side repo (push commits a baseline inside it) did not get
-  # the laptop's info/exclude, and this push lists files by the sandbox's
-  # own exclusions: without this line, kit/ — the Node tarball — would be
-  # pushed into B (and refused: files over 12 MiB).
+  # the laptop info/exclude, and this push lists files by the exclusions
+  # the sandbox ships with: without this line, kit/ — the Node tarball —
+  # would be pushed into B (and refused: files over 12 MiB).
   echo "kit/" >> .git/info/exclude
 
   mocactl sbx up
@@ -348,7 +351,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   export HOME=/workspace/kit/home
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
   cd /workspace
-  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (step 3's note)
+  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 3)
   mocactl sbx pull --apply
   mocactl sbx egress
 '
@@ -372,7 +375,7 @@ binding to A) is never pushed or pulled, so nothing repoints.
 
 ```bash
 mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
-mocactl sbx rm <B>            # B, by id from `mocactl sbx list`
+mocactl sbx rm "$B"           # B: set it first, from 4a or mocactl sbx list
 mocactl sbx credentials delete sbx-cp
 ```
 
