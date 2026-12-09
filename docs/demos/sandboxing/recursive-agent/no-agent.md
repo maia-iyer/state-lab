@@ -59,11 +59,15 @@ That's it. No model API key — there is no agent.
 
 **On templates:** a template is just the disk image and configuration a
 sandbox boots from — you can think of it as "which kind of sandbox." You
-don't create one here; you pick an existing one. The only property that
-matters for this demo is **egress-enabled**: a template whose guests have a
-loopback forwarder on `127.0.0.1:3128`, which is how the credential
-injection reaches them. `mocactl sbx templates list` shows which templates
-have it (the default template on most deployments does).
+don't create one here; this demo uses the deployment's **`default`**
+template (what a plain `mocactl sbx up` with no `--template` would use
+anyway), which on most deployments carries the one property this demo
+needs: **egress-enabled**, meaning its guests have a loopback forwarder on
+`127.0.0.1:3128`, which is how the credential injection reaches them.
+Step 0 verifies yours actually has it; if it doesn't, pick another id from
+`mocactl sbx templates list`, or see the
+[appendix](#appendix-no-egress-template-available-making-your-own) for
+building your own.
 
 On the sandbox service instance (verified in step 0, not assumed):
 
@@ -72,7 +76,8 @@ On the sandbox service instance (verified in step 0, not assumed):
 - **Allow-all egress** (`MOCA_EGRESS_ALLOW="*"`), or at minimum the
   control-plane API host (and whatever hosts B's work needs — with no agent,
   the model API and npm registry are no longer required).
-- An **egress-enabled template** (see above).
+- An **egress-enabled template** — the default, on most deployments (this
+  step verifies it).
 
 ## 0. Preflight — verify, don't assume
 
@@ -81,9 +86,10 @@ On the sandbox service instance (verified in step 0, not assumed):
 # the operator must enable it before this demo can work.
 mocactl sbx credentials presets
 
-# Templates you can create A from. Note one with egress (the default
-# template on most deployments has it); note its id as $TEMPLATE below.
+# Confirm the default template has egress (the Egress column) — this is
+# what A and B boot from:
 mocactl sbx templates list
+TEMPLATE=default
 ```
 
 The remaining preflight runs inside a sandbox, so it happens in step 3, right
@@ -319,7 +325,7 @@ mocactl sbx credentials delete sbx-cp
 | Symptom | Meaning |
 | ------- | ------- |
 | `this sandbox service does not offer egress credentials` (step 0) | The feature is off on the deployment. Operator action; nothing later in the demo can work around it. |
-| No `forwarder: listening` (step 3) | The template has no egress. Use an egress-enabled template for A. |
+| No `forwarder: listening` (step 3) | The template has no egress. Use an egress-enabled template for A (see the [appendix](#appendix-no-egress-template-available-making-your-own)). |
 | `403 destination_denied` | Not allow-all: the host you reached for is not on `moca-egress`'s allowlist. Operator action. |
 | `control plane: 401` (step 3) | The placeholder was **not** swapped: the credential is missing/stale (re-store, wait out the 60 s cache), the destination host does not match `$API_HOST`, or the feature is off. |
 | `502 upstream_unverified` | The proxy cannot verify the control plane's certificate (private CA). Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
@@ -334,9 +340,62 @@ mocactl sbx credentials delete sbx-cp
   calls as you, with no on-behalf-of principal. A narrowed, attributed grant
   ("may create sandboxes in template X") is the credential story still to be
   built — the shape is sketched in moca's ADR-0050 phase 2.
-- **Templates from inside.** On v0.12.0, template *creation* is
-  operator-declared; the inner mocactl can only use templates that already
-  exist.
+- **Templates from inside.** A sandbox's mocactl can only use templates
+  that already exist; template *creation* is a laptop-side (or operator)
+  affair — see the appendix.
+
+## Appendix: no egress template available? Making your own
+
+Only if step 0 found no egress-enabled template on your deployment. The
+full walkthrough is moca's
+[Make a template from a container image](https://www.rossoctl.dev/moca/next/sandbox/how-to/template-from-image);
+this is the shape of it, with the choices this demo needs.
+
+A create is `mocactl sbx templates create --spec <file> --profile base`,
+then `mocactl sbx templates follow <id>` until the build registers. Before
+you start, check the preconditions:
+
+- **Template store on the deployment** — `mocactl sbx policy` must not
+  answer `400 invalid_request`. Without it you can only use the templates
+  your operator provides.
+- **An allowed registry** — the `Images` section of `mocactl sbx policy`
+  lists them; your image must be pinned by digest
+  (`repository@sha256:<64 hex>`, never a tag) from one of them.
+- **Quota** — a free `templates` slot and a `buildsQueued` slot
+  (`mocactl sbx quota`).
+- **Worker install** — unless your deployment has template auto-install,
+  an operator must install the built template's worker before any sandbox
+  can boot from it.
+
+Pick the base image with this demo's needs in mind: the guest must have
+**bash and git** (push/pull of the repo) and enough shell to run the
+preflight. The tutorial's worked example (`python:3.12-slim`) does *not*
+qualify — no git, no curl. The right base is moca's own sandbox image, the
+one the `default` template itself uses:
+
+```json
+{
+  "schema": "moca-sbx-template-spec/1",
+  "id": "no-agent-demo",
+  "description": "bash, git, Python 3, ripgrep — what this demo's guests need",
+  "image": "ghcr.io/rossoctl/moca-remote-worker@sha256:70f59799004e19c21ebfe55574bfc9face40238dff38e267ef27d75ffcd8b6c6",
+  "egress": true,
+  "guest_ram_mb": 256,
+  "vcpus": 1,
+  "tools": ["bash", "git", "python3", "rg"],
+  "probe": {
+    "cmd": "git --version && python3 -c 'print(6*7)'",
+    "expect": ["^git version ", "^42$"],
+    "expect_rc": 0,
+    "timeout_s": 120
+  },
+  "seed": ""
+}
+```
+
+(Spec shape from moca's own `default`, in
+`deploy/sbx/template-onboarding/examples/default.json`.) Once registered,
+use `TEMPLATE=no-agent-demo` in step 0 instead of `default`.
 
 ## Further reading (rossoctl/moca)
 
