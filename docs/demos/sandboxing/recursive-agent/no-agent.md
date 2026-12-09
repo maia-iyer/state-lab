@@ -253,7 +253,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   # 3. The injected credential works (200 = the proxy swapped the
   #    placeholder for your stored API token; 401 = it did not).
   #    (The trailing comment marks the placeholder as a deliberate
-  #    non-secret for the secret scanner; it is SBX0's published constant.)
+  #    non-secret for the secret scanner; it is the SBX0 published constant.)
   curl -s -o /dev/null -w "control plane: %{http_code}\n" \
     -H "Authorization: Bearer moca-placeholder" "$MOCACTL_SBX_URL/v1/discovery" # gitleaks:allow
 '
