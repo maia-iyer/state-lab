@@ -6,6 +6,23 @@
 !docs/demos/**/bundles/**/.claude/
 !docs/demos/**/bundles/**/.claude/**
 
+# Agent-local config written by mocactl / sandbox launchers. Keep this: launchers
+# copy these into the project root and they can carry tokens or machine-local state
+# (see AGENTS.md: "Never commit secrets or local state").
+.bob/
+.pi/
+.mcp.json
+opencode.json
+CLAUDE.md
+
+# Negation for demos that intentionally ship agent config as content (e.g. config
+# bundles under `docs/demos/*/*/bundles/`), not as launcher-written local state.
+!docs/demos/**/bundles/**/.bob/
+!docs/demos/**/bundles/**/.pi/
+!docs/demos/**/bundles/**/CLAUDE.md
+!docs/demos/**/bundles/**/opencode.json
+!docs/demos/**/bundles/**/.mcp.json
+
 # Secrets and credentials
 .env
 .env.*
