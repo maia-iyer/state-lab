@@ -384,13 +384,21 @@ apply everything except those paths:
 
 ```bash
 mocactl sbx pull -o /tmp/a-to-laptop.patch   # A's changes, saved not applied
-# Skim it: B's work (note.txt) plus the harness configs written in 4a. The
-# refusal names the exact paths; for this repo they are the six below:
+# Skim it: B's work (note.txt), the harness configs written in 4a — and the
+# sbx section in AGENTS.md plus a new CLAUDE.md, which 4a's up also wrote
+# into A. The refusal names the exact paths; for this repo they are the six
+# below. AGENTS.md and CLAUDE.md are excluded for a second reason: step
+# 3's up already wrote the identical text on this laptop, and git apply is
+# atomic — leave them in and their collision ("patch does not apply",
+# "already exists in working directory") vetoes the whole patch, note.txt
+# included:
 git -C "$ROOT" apply \
   --exclude=.bob/mcp.json --exclude=.bob/settings.json \
   --exclude=.mcp.json --exclude=.pi/mcp.json --exclude=.pi/settings.json \
-  --exclude=opencode.json /tmp/a-to-laptop.patch
-git -C "$ROOT" diff                          # the work done in B, now on your laptop
+  --exclude=opencode.json \
+  --exclude=AGENTS.md --exclude=CLAUDE.md /tmp/a-to-laptop.patch
+cat "$ROOT/note.txt"                         # B's work, now on your laptop
+git -C "$ROOT" diff                          # shows only step 3's local change, not B's
 ```
 
 Two chained patches: B → A → laptop. `.sbx/` (A's binding to B, your
@@ -423,6 +431,7 @@ mocactl sbx credentials delete sbx-cp
 | `fetch failed (ENOTFOUND)` from mocactl inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks; Node ≥ 24 or the v22 LTS backport) turns it on. |
 | `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 1, wait out the cache, re-run the step. |
 | Step 5's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure: the inner `up` (4a) wrote harness configs into A, and a patch touching them is applied not at all. Step 5's save-and-`git apply --exclude` flow exists for exactly this. |
+| Step 5's `git apply`: `patch does not apply` for `AGENTS.md`, `already exists in working directory` for `CLAUDE.md` | Expected if the excludes were left off: step 3's `up` already wrote the identical sbx section and `CLAUDE.md` on the laptop. `git apply` is atomic, so nothing was applied — `note.txt` included. Re-run with `--exclude=AGENTS.md --exclude=CLAUDE.md` added, as in step 5's block. |
 | A command in step 4 killed at ~14 min | The Exec timeout cap: token lifetime − 60 s. Split the work, or have the operator raise the token lifetime (5–60 min). |
 | `create` refused, quota | A + B + your other `up` worktrees share the 3-per-person default. `mocactl sbx list` shows them. |
 
