@@ -42,9 +42,11 @@ is future work; this demo documents the boundary, not the destination.
 
 Everything below is run **by hand**: each block is one copy-paste command on
 your laptop (or, where marked, inside a sandbox). No wrapper scripts. Run
-the laptop blocks in **one shell, from this directory** — the
-`$VARIABLES` set along the way (`$ROOT`, `$TEMPLATE`, `$API_HOST`, `$A`)
-are reused by later blocks.
+the laptop blocks in **one shell, from this directory** —
+`docs/demos/sandboxing/recursive-agent`, *not* the repo root: the work
+block (step 4b) writes `note.txt` here, so this is where the work you
+pull back in step 5 lands. The `$VARIABLES` set along the way (`$ROOT`,
+`$TEMPLATE`, `$API_HOST`, `$A`) are reused by later blocks.
 
 One path rule to know: `mocactl` resolves everything to the **git
 work-tree root** — it pushes the whole tree from there, and writes its
@@ -103,6 +105,9 @@ TEMPLATE=default
 # mocactl's pushes and bindings live at the git work-tree root; capture it
 # once (works from any subdirectory of the tree):
 ROOT=$(git rev-parse --show-toplevel)
+
+# This demo's directory — where the pulled note.txt (steps 4b/5) lands:
+DEMO=$ROOT/docs/demos/sandboxing/recursive-agent
 ```
 
 The remaining preflight runs inside a sandbox, so it happens in step 3, right
@@ -397,27 +402,60 @@ git -C "$ROOT" apply \
   --exclude=.mcp.json --exclude=.pi/mcp.json --exclude=.pi/settings.json \
   --exclude=opencode.json \
   --exclude=AGENTS.md --exclude=CLAUDE.md /tmp/a-to-laptop.patch
-cat "$ROOT/note.txt"                         # B's work, now on your laptop
-git -C "$ROOT" diff                          # shows only step 3's local change, not B's
 ```
 
 Two chained patches: B → A → laptop. `.sbx/` (A's binding to B, your
 binding to A) is never pushed or pulled, so nothing repoints.
 
-One more thing your `git diff` will show that is *not* B's work: the
-`<!-- sbx:begin --> … <!-- sbx:end -->` section in `AGENTS.md`, plus
-untracked `.pi/`, `.bob/`, `.mcp.json`, `opencode.json`, `CLAUDE.md` — all
-written locally when step 3's `up` created your binding (sandbox
-instructions and harness configs for laptop-side agents). Side effects of
-the binding, not of the work; keep or discard them as you like.
+The work is home; the sandbox has nothing left to give. Don't compare
+yet — tear it down first (next section), so that what you're looking at
+is the work, not the session.
 
 ## Teardown
 
 ```bash
+# Inside A first: A created B, A drove B, A pulled B's work back — so A
+# tears B down. 4c's pull left nothing unpulled, and the bare rm resolves
+# A's own binding (.sbx/ at /workspace), so no id is needed:
+mocactl sbx run --sandbox "$A" -- bash -c '
+  set -a; . /workspace/kit/env; set +a
+  export HOME=/workspace/kit/home
+  export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
+  cd /workspace
+  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 3)
+  mocactl sbx rm
+'
+
+# Then on the laptop: destroy A — the same bare rm, one level up — and
+# delete the credential:
 mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
-mocactl sbx rm "$B"           # B: set it first, from 4a or mocactl sbx list
 mocactl sbx credentials delete sbx-cp
 ```
+
+Both removals are the same bare command, one level apart: A's `rm`
+destroyed B, yours destroyed A — the recursion is symmetric all the way
+to the end, destruction included. Each `rm` also strips the
+`<!-- sbx:begin --> … <!-- sbx:end -->` section its level's `up` wrote
+into that level's `AGENTS.md`: live binding state, removed with the
+binding, not content. The config files (`.pi/`, `.bob/`, `.mcp.json`,
+`opencode.json`, `CLAUDE.md`) stay on disk — gitignored by this repo's
+root `.gitignore`. Watch the clock: the inner `rm` needs A's token
+alive, so teardown belongs in the same ~15-minute window as step 4.
+
+## 6. What's left, after teardown
+
+```bash
+cat "$DEMO/note.txt"                         # B's work, now on your laptop
+git -C "$ROOT" status --short                # ?? note.txt — and nothing else
+```
+
+No pathspec on the `git status`: the point is that nothing else shows.
+The entire two-sandbox recursion — kit, credentials, bindings, harness
+configs — leaves exactly one trace in git's view, `note.txt`. The sbx
+section left with `rm`; the config files are gitignored; and a new file
+never appears in `git diff`, which is why the comparison runs against
+`git status`. What survived the round trip is the work, and only the
+work.
 
 ## Troubleshooting
 

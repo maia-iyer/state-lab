@@ -44,9 +44,12 @@ is future work; this demo documents the boundary, not the destination.
 
 Everything below is run **by hand**: each block is one copy-paste command on
 your laptop (or, where marked, inside a sandbox). No wrapper scripts. Run
-the laptop blocks in **one shell, from this directory** — the
-`$VARIABLES` set along the way (`$ROOT`, `$TEMPLATE`, `$API_HOST`, `$A`)
-are reused by later blocks.
+the laptop blocks in **one shell, from this directory** —
+`docs/demos/sandboxing/recursive-agent`, *not* the repo root: the agent's
+task (step 4b) is to create `note.txt` here (`run-tests.sh` cds to its
+own directory), so this is where the work you pull back in step 5 lands.
+The `$VARIABLES` set along the way (`$ROOT`, `$TEMPLATE`, `$API_HOST`,
+`$A`) are reused by later blocks.
 
 One path rule to know: `mocactl` resolves everything to the **git
 work-tree root** — it pushes the whole tree from there, and writes its
@@ -93,6 +96,9 @@ TEMPLATE=default
 # mocactl's pushes and bindings live at the git work-tree root; capture it
 # once (works from any subdirectory of the tree):
 ROOT=$(git rev-parse --show-toplevel)
+
+# This demo's directory — where the pulled note.txt (steps 4b/5) lands:
+DEMO=$ROOT/docs/demos/sandboxing/recursive-agent
 ```
 
 The remaining preflight runs inside a sandbox, so it happens in step 3, right
@@ -315,7 +321,9 @@ This is the same `up` you ran on your laptop in step 3 — run by mocactl
 (against your 3-sandbox quota: A + B + your laptop's `up` worktrees share
 it), pushes A's `/workspace` tree into it, and writes `.pi/mcp.json` +
 `.pi/settings.json` so Pi's only tools are the seven sandbox tools, aimed at
-B. Note B's id from the printed `sandbox.json`.
+B. B's id is in the printed `sandbox.json` — handy for `mocactl sbx
+list`, though you will not need it: the teardown has A remove B itself,
+through its own binding.
 
 **4b. Inside A: run the agent.** One command, one Exec; everything the agent
 does happens in B.
@@ -360,21 +368,78 @@ the innermost sandbox.
 ## 5. Bring the work home
 
 ```bash
-mocactl sbx pull --apply      # A's changes, as a patch against your baseline
-git -C "$ROOT" diff           # the agent's work, now on your laptop
+mocactl sbx pull -o /tmp/a-to-laptop.patch   # A's changes, saved not applied
+# Skim it: the agent's work (note.txt), the harness configs the inner up
+# (step 4a) wrote into A — and the sbx section in AGENTS.md plus a new
+# CLAUDE.md, which that up also wrote into A. A plain `pull --apply`
+refuses here, by design: mocactl never writes local agent configuration
+on a pull — those files can start MCP servers and hooks on your laptop,
+outside any sandbox — and a patch that touches them is applied not at
+all, note.txt included. AGENTS.md and CLAUDE.md are excluded for a
+second reason: step 3's up already wrote the identical text on this
+laptop, and git apply is atomic — leave them in and their collision
+("patch does not apply", "already exists in working directory") vetoes
+the whole patch, note.txt included:
+git -C "$ROOT" apply \
+  --exclude=.bob/mcp.json --exclude=.bob/settings.json \
+  --exclude=.mcp.json --exclude=.pi/mcp.json --exclude=.pi/settings.json \
+  --exclude=opencode.json \
+  --exclude=AGENTS.md --exclude=CLAUDE.md /tmp/a-to-laptop.patch
 ```
 
 Two chained patches: B → A → laptop. `.sbx/` (A's binding to B, your
 binding to A) is never pushed or pulled, so nothing repoints.
 
+The work is home; the sandbox has nothing left to give. Don't compare
+yet — tear it down first (next section), so that what you're looking at
+is the work, not the session.
+
 ## Teardown
 
 ```bash
+# Inside A first: A created B, A drove B, A pulled B's work back — so A
+# tears B down. 4c's pull left nothing unpulled, and the bare rm resolves
+# A's own binding (.sbx/ at /workspace), so no id is needed:
+mocactl sbx run --sandbox "$A" -- bash -c '
+  set -a; . /workspace/kit/env; set +a
+  export HOME=/workspace/kit/home
+  export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
+  cd /workspace
+  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 3)
+  mocactl sbx rm
+'
+
+# Then on the laptop: destroy A — the same bare rm, one level up — and
+# delete the credential:
 mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
-mocactl sbx rm "$B"           # B: set it first, from the id noted in 4a or mocactl sbx list
 mocactl sbx credentials delete sbx-cp
 unset ANTHROPIC_API_KEY       # and revoke the key at the provider
 ```
+
+Both removals are the same bare command, one level apart: A's `rm`
+destroyed B, yours destroyed A — the recursion is symmetric all the way
+to the end, destruction included. Each `rm` also strips the
+`<!-- sbx:begin --> … <!-- sbx:end -->` section its level's `up` wrote
+into that level's `AGENTS.md`: live binding state, removed with the
+binding, not content. The config files (`.pi/`, `.bob/`, `.mcp.json`,
+`opencode.json`, `CLAUDE.md`) stay on disk — gitignored by this repo's
+root `.gitignore`. Watch the clock: the inner `rm` needs A's token
+alive, so teardown belongs in the same ~15-minute window as step 4.
+
+## 6. What's left, after teardown
+
+```bash
+cat "$DEMO/note.txt"                         # the agent's work, now on your laptop
+git -C "$ROOT" status --short                # ?? note.txt — and nothing else
+```
+
+No pathspec on the `git status`: the point is that nothing else shows.
+The entire two-sandbox recursion — kit, credentials, agent, bindings,
+harness configs — leaves exactly one trace in git's view, `note.txt`.
+The sbx section left with `rm`; the config files are gitignored; and a
+new file never appears in `git diff`, which is why the comparison runs
+against `git status`. What survived the round trip is the work, and
+only the work.
 
 ## Troubleshooting
 
