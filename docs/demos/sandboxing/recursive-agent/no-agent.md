@@ -317,7 +317,10 @@ This is the same `up` you ran on your laptop in step 3 — run by mocactl
 (against your 3-sandbox quota: A + B + your laptop's `up` worktrees share
 it), pushes A's `/workspace` tree into it, and writes a `.sbx/sandbox.json`
 binding in A — so from here on, mocactl commands run in A's `/workspace`
-target B automatically, no id needed.
+target B automatically, no id needed. Like your laptop's `up` in step 3, it
+also writes harness configs — `.pi/`, `.bob/`, `.mcp.json`, `opencode.json`
+— into A's `/workspace`; they are inert here (no agent runs in A), but they
+ride along in step 5's patch, which is why step 5 pulls the way it does.
 
 **4b. Inside A: run your work in B.** One command, two levels of `mocactl`.
 Whatever runs in the inner block runs in B — a fresh VM per command, with
@@ -359,19 +362,46 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 '
 ```
 
-`pull --apply` applies B's patch to A's `/workspace` tree. `egress` lists
-every host B connected to, from the host's egress proxy — the audit trail of
-the innermost sandbox.
+`pull --apply` applies B's patch to A's `/workspace` tree — here `applied
+the sandbox's changes to 1 file`: `note.txt`, B's only change. `egress`
+lists every host B connected to, from the host's egress proxy — the audit
+trail of the innermost sandbox. For this demo's network-free work block the
+expected answer is `0 events; complete; open (not sealed yet)` followed by
+the digest of the *empty* event log (`sha256:e3b0c442…`): B's guests reached
+no host at all, and the log stays open — unsealed — until B is destroyed.
+(The two commands run as separate processes, so their output may interleave.)
 
 ## 5. Bring the work home
 
+A plain `pull --apply` refuses here, by design. The patch coming back from
+A carries more than B's work: the inner `up` (step 4a) also wrote harness
+configs — `.pi/mcp.json`, `.bob/…`, `opencode.json` — into A's `/workspace`,
+after your laptop pushed its baseline in step 3. mocactl never writes local
+agent configuration on a pull — those files can start MCP servers and hooks
+on your laptop, outside any sandbox — and a patch that touches them is
+applied not at all, `note.txt` included. So save the patch, review it, and
+apply everything except those paths:
+
 ```bash
-mocactl sbx pull --apply      # A's changes, as a patch against your baseline
-git -C "$ROOT" diff           # the work done in B, now on your laptop
+mocactl sbx pull -o /tmp/a-to-laptop.patch   # A's changes, saved not applied
+# Skim it: B's work (note.txt) plus the harness configs written in 4a. The
+# refusal names the exact paths; for this repo they are the six below:
+git -C "$ROOT" apply \
+  --exclude=.bob/mcp.json --exclude=.bob/settings.json \
+  --exclude=.mcp.json --exclude=.pi/mcp.json --exclude=.pi/settings.json \
+  --exclude=opencode.json /tmp/a-to-laptop.patch
+git -C "$ROOT" diff                          # the work done in B, now on your laptop
 ```
 
 Two chained patches: B → A → laptop. `.sbx/` (A's binding to B, your
 binding to A) is never pushed or pulled, so nothing repoints.
+
+One more thing your `git diff` will show that is *not* B's work: the
+`<!-- sbx:begin --> … <!-- sbx:end -->` section in `AGENTS.md`, plus
+untracked `.pi/`, `.bob/`, `.mcp.json`, `opencode.json`, `CLAUDE.md` — all
+written locally when step 3's `up` created your binding (sandbox
+instructions and harness configs for laptop-side agents). Side effects of
+the binding, not of the work; keep or discard them as you like.
 
 ## Teardown
 
@@ -392,6 +422,7 @@ mocactl sbx credentials delete sbx-cp
 | `502 upstream_unverified` | The proxy cannot verify the control plane's certificate (private CA). Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
 | `fetch failed (ENOTFOUND)` from mocactl inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks; Node ≥ 24 or the v22 LTS backport) turns it on. |
 | `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 1, wait out the cache, re-run the step. |
+| Step 5's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure: the inner `up` (4a) wrote harness configs into A, and a patch touching them is applied not at all. Step 5's save-and-`git apply --exclude` flow exists for exactly this. |
 | A command in step 4 killed at ~14 min | The Exec timeout cap: token lifetime − 60 s. Split the work, or have the operator raise the token lifetime (5–60 min). |
 | `create` refused, quota | A + B + your other `up` worktrees share the 3-per-person default. `mocactl sbx list` shows them. |
 
