@@ -26,6 +26,12 @@ check() {
 
 check "README.md is present"       test -f README.md
 check "no-agent.md is present"     test -f no-agent.md
+check "setup.sh is present"        test -f setup.sh
+check "setup.sh is executable"     test -x setup.sh
+check "setup.sh parses"            sh -n setup.sh
+check "teardown.sh is present"     test -f teardown.sh
+check "teardown.sh is executable"  test -x teardown.sh
+check "teardown.sh parses"         sh -n teardown.sh
 check "run-tests.sh is present"    test -f run-tests.sh
 check "run-tests.sh is executable" test -x run-tests.sh
 check "run-tests.sh parses"        sh -n run-tests.sh

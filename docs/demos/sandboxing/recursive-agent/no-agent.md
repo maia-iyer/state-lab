@@ -40,12 +40,14 @@ your *full* sandbox-service scope, not a narrowed grant, and the audit log
 shows no on-behalf-of principal. A scoped, attributed delegation credential
 is future work; this demo documents the boundary, not the destination.
 
-Everything below is run **by hand**: each block is one copy-paste command on
-your laptop (or, where marked, inside a sandbox). No wrapper scripts. Run
-the laptop blocks in **one shell, from this directory** —
+Everything between the bracket scripts is run **by hand**: each block is one
+copy-paste command on your laptop (or, where marked, inside a sandbox). The
+bracket itself is two scripts — `setup.sh` makes this demo's template
+(step 1), `teardown.sh` retires it — and nothing between them wraps
+anything. Run the laptop blocks in **one shell, from this directory** —
 `docs/demos/sandboxing/recursive-agent`, *not* the repo root: the work
-block (step 4b) writes `note.txt` here, so this is where the work you
-pull back in step 5 lands. The `$VARIABLES` set along the way (`$ROOT`,
+block (step 5b) writes `note.txt` here, so this is where the work you
+pull back in step 6 lands. The `$VARIABLES` set along the way (`$ROOT`,
 `$TEMPLATE`, `$API_HOST`, `$A`) are reused by later blocks.
 
 One path rule to know: `mocactl` resolves everything to the **git
@@ -69,16 +71,12 @@ On the laptop:
 That's it. No model API key — there is no agent.
 
 **On templates:** a template is just the disk image and configuration a
-sandbox boots from — you can think of it as "which kind of sandbox." You
-don't create one here; this demo uses the deployment's **`default`**
-template (what a plain `mocactl sbx up` with no `--template` would use
-anyway), which on most deployments carries the one property this demo
-needs: **egress-enabled**, meaning its guests have a loopback forwarder on
-`127.0.0.1:3128`, which is how the credential injection reaches them.
-Step 0 verifies yours actually has it; if it doesn't, pick another id from
-`mocactl sbx templates list`, or see the
-[appendix](#appendix-no-egress-template-available-making-your-own) for
-building your own.
+sandbox boots from — you can think of it as "which kind of sandbox." This
+demo does not lean on the deployment's `default`: step 1 makes the demo's
+own (`no-agent-demo`), built from the same image moca's own `default`
+builds from, with the one property this demo needs — **egress-enabled**,
+meaning its guests have a loopback forwarder on `127.0.0.1:3128`, which is
+how the credential injection reaches them. Both A and B boot from it.
 
 On the sandbox service instance (verified in step 0, not assumed):
 
@@ -87,8 +85,12 @@ On the sandbox service instance (verified in step 0, not assumed):
 - **Allow-all egress** (`MOCA_EGRESS_ALLOW="*"`), or at minimum the
   control-plane API host (and whatever hosts B's work needs — with no agent,
   the model API and npm registry are no longer required).
-- An **egress-enabled template** — the default, on most deployments (this
-  step verifies it).
+- **A template store** — `mocactl sbx policy` must answer, not `400`
+  (step 1 checks). Without it you can only use the templates your operator
+  provides, and this demo builds its own.
+- **A memory allowance for you** — an admin gives it; step 1's build is
+  charged to it while it stands active (`mocactl sbx quota` shows the
+  line).
 
 ## 0. Preflight — verify, don't assume
 
@@ -97,20 +99,15 @@ On the sandbox service instance (verified in step 0, not assumed):
 # the operator must enable it before this demo can work.
 mocactl sbx credentials presets
 
-# Confirm the default template has egress (the Egress column) — this is
-# what A and B boot from:
-mocactl sbx templates list
-TEMPLATE=default
-
 # mocactl's pushes and bindings live at the git work-tree root; capture it
 # once (works from any subdirectory of the tree):
 ROOT=$(git rev-parse --show-toplevel)
 
-# This demo's directory — where the pulled note.txt (steps 4b/5) lands:
+# This demo's directory — where the pulled note.txt (steps 5b/6) lands:
 DEMO=$ROOT/docs/demos/sandboxing/recursive-agent
 ```
 
-The remaining preflight runs inside a sandbox, so it happens in step 3, right
+The remaining preflight runs inside a sandbox, so it happens in step 4, right
 after A exists. The control-plane host, used throughout, comes from your own
 login:
 
@@ -119,7 +116,47 @@ API_HOST=$(jq -r .controlPlaneUrl ~/.config/mocactl/sbx-auth.json | sed 's#https
 echo "$API_HOST"
 ```
 
-## 1. Store the control-plane credential (per session, ~15 min)
+## 1. Make this demo's template (laptop, once)
+
+One script brackets the template's whole lifecycle: it writes the spec,
+checks it against the policy, queues the build, follows it to registration,
+and starts its worker.
+
+```bash
+./setup.sh
+TEMPLATE=no-agent-demo
+```
+
+What `setup.sh` does, and why each piece is there:
+
+- **The spec** — the same shape as moca's own `default` (in the moca tree,
+  `deploy/sbx/template-onboarding/examples/default.json`): the
+  remote-worker image pinned by digest (bash, git, Python 3 — the tools
+  this demo's guests need), 256 MiB / 1 vCPU, egress on, no seed. The image
+  and profile are variables (`MOCACTL_TEMPLATE_IMAGE`,
+  `MOCACTL_TEMPLATE_PROFILE`) so you can repoint them without editing the
+  script.
+- **The checks** — `mocactl sbx policy` must answer (a `400` means the
+  deployment has no template store: stop, and ask an operator), and
+  `create --dry-run` names any policy rule the spec would fail — the
+  image's registry must be on the policy's allowlist. Your memory
+  allowance and quota slots are the server's to judge; its refusals name
+  themselves.
+- **create → follow → activate** — the create queues the build (private:
+  only you and admins see it), `follow` polls until it registers,
+  `activate --wait` until its worker runs on a host. On a deployment with
+  template auto-install the last step is quick; without it, `activate`
+  exits 1 saying an operator must install the worker — the one thing this
+  script cannot do for you.
+- **Re-runs are cheap** — the same create again answers the build it
+  already made (`reused`), and `activate` on an active build returns at
+  once.
+
+The honest cost, said out loud: an active build holds memory from your
+allowance for as long as the template stands — which is why the teardown at
+the end retires it (`teardown.sh`), not just the sandboxes.
+
+## 2. Store the control-plane credential (per session, ~15 min)
 
 Mint a fresh API token by using the service, then store it as the egress
 credential for the control-plane host. The proxy presents it only to that
@@ -139,7 +176,7 @@ dies with its own 15-minute life, and your laptop's refreshes do not extend
 the stored copy. The proxy caches a credential for up to 60 s after a change,
 so the very first request after a re-store may still carry the old one.
 
-## 2. Assemble the kit (laptop, once)
+## 3. Assemble the kit (laptop, once)
 
 Everything A's guest needs that its template lacks. Keep it in `kit/` **in
 this directory** (the next step keeps `kit/` out of every push and pull).
@@ -176,9 +213,11 @@ jq '.apiToken = "moca-placeholder"
   ~/.config/mocactl/sbx-auth.json > kit/home/.config/mocactl/sbx-auth.json
 
 # The control-plane URL A's mocactl uses (must match the auth file's
-# controlPlaneUrl — it does, both come from the same login):
+# controlPlaneUrl — it does, both come from the same login), and the
+# template B boots from (step 1's — A already named it at its own up):
 cat > kit/env <<EOF
 MOCACTL_SBX_URL=https://$API_HOST
+MOCACTL_SBX_TEMPLATE=$TEMPLATE
 EOF
 ```
 
@@ -187,7 +226,7 @@ EOF
 > only a URL. Everything the guest needs to act as you is injected by the
 > egress proxy at call time.
 
-## 3. Sandbox A — create, load the kit, verify
+## 4. Sandbox A — create, load the kit, verify
 
 ```bash
 # Keep the kit out of push and pull (yours only, never committed). Use the
@@ -237,7 +276,7 @@ persists between them. That is why the kit lives under `/workspace/kit`.
 Note the quoting rule the blocks above follow: `run -- CMD…` passes each
 argument as its own word — it runs *exactly* what you type — so anything
 with spaces, pipes, variables or globs must go through `sh -c '…'` (or
-`bash -c '…'`, as the preflight and step 4 do). A single-quoted command
+`bash -c '…'`, as the preflight and step 5 do). A single-quoted command
 string like `-- 'mkdir -p a b'` is one argument, and the guest tries to
 execute the whole string as one command name. For the same reason, the
 comments inside those single-quoted blocks are written without
@@ -269,7 +308,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   # 4. The mocactl in A reaches the control plane: it is a Node program,
   #    the guest has no DNS, and Node fetch ignores the forwarder
   #    https_proxy unless NODE_USE_ENV_PROXY (above) says otherwise —
-  #    every mocactl call in step 4 dies ENOTFOUND without it.
+  #    every mocactl call in step 5 dies ENOTFOUND without it.
   HOME=/workspace/kit/home PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH \
     mocactl sbx list >/dev/null && echo "mocactl: control plane reachable"
 '
@@ -289,13 +328,13 @@ line the kit downloads), so every block below that runs a Node program
 inside a sandbox sets it. The same holds one level down: B's guests have
 no DNS either.
 
-## 4. The nested session, by hand
+## 5. The nested session, by hand
 
 Three commands on the laptop; the middle one is the demo. Run them within
-one ~15-minute credential window (re-store per step 1 between them if you
+one ~15-minute credential window (re-store per step 2 between them if you
 pause). Every command is a fresh VM in A; `/workspace` carries across.
 
-**4a. Inside A: create B and push the repo.**
+**5a. Inside A: create B and push the repo.**
 
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
@@ -304,7 +343,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
   cd /workspace
 
-  # No DNS in the guest — Node fetch needs the forwarder (see step 3):
+  # No DNS in the guest — Node fetch needs the forwarder (see step 4):
   export NODE_USE_ENV_PROXY=1
 
   # The sandbox-side repo (push commits a baseline inside it) did not get
@@ -313,21 +352,24 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   # would be pushed into B (and refused: files over 12 MiB).
   echo "kit/" >> .git/info/exclude
 
-  mocactl sbx up
+  # B boots from the demo's own template too (kit/env carried the id in
+  # from step 1):
+  mocactl sbx up --template "$MOCACTL_SBX_TEMPLATE"
 '
 ```
 
-This is the same `up` you ran on your laptop in step 3 — run by mocactl
+This is the same `up` you ran on your laptop in step 4, template and all —
+run by mocactl
 *inside a sandbox*, authenticated as you by the injected token. It creates B
 (against your 3-sandbox quota: A + B + your laptop's `up` worktrees share
 it), pushes A's `/workspace` tree into it, and writes a `.sbx/sandbox.json`
 binding in A — so from here on, mocactl commands run in A's `/workspace`
-target B automatically, no id needed. Like your laptop's `up` in step 3, it
+target B automatically, no id needed. Like your laptop's `up` in step 4, it
 also writes harness configs — `.pi/`, `.bob/`, `.mcp.json`, `opencode.json`
 — into A's `/workspace`; they are inert here (no agent runs in A), but they
-ride along in step 5's patch, which is why step 5 pulls the way it does.
+ride along in step 6's patch, which is why step 6 pulls the way it does.
 
-**4b. Inside A: run your work in B.** One command, two levels of `mocactl`.
+**5b. Inside A: run your work in B.** One command, two levels of `mocactl`.
 Whatever runs in the inner block runs in B — a fresh VM per command, with
 only B's `/workspace` (the pushed repo) persisting between them.
 
@@ -338,7 +380,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
   cd /workspace
 
-  export NODE_USE_ENV_PROXY=1   # the inner mocactl is Node fetch (step 3)
+  export NODE_USE_ENV_PROXY=1   # the inner mocactl is Node fetch (step 4)
   mocactl sbx run -- bash -c "
     cd /workspace/docs/demos/sandboxing/recursive-agent
     # Your work, in B. This demo ships a tiny suite (run-tests.sh) in
@@ -353,7 +395,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 Swap the inner block for whatever your repo's task is. Keep an eye on the
 clock: the whole thing must fit inside the token's ~15-minute window.
 
-**4c. Inside A: bring B's work back, and look at what B reached.**
+**5c. Inside A: bring B's work back, and look at what B reached.**
 
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
@@ -361,7 +403,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   export HOME=/workspace/kit/home
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
   cd /workspace
-  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 3)
+  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 4)
   mocactl sbx pull --apply
   mocactl sbx egress
 '
@@ -376,12 +418,12 @@ the digest of the *empty* event log (`sha256:e3b0c442…`): B's guests reached
 no host at all, and the log stays open — unsealed — until B is destroyed.
 (The two commands run as separate processes, so their output may interleave.)
 
-## 5. Bring the work home
+## 6. Bring the work home
 
 A plain `pull --apply` refuses here, by design. The patch coming back from
-A carries more than B's work: the inner `up` (step 4a) also wrote harness
+A carries more than B's work: the inner `up` (step 5a) also wrote harness
 configs — `.pi/mcp.json`, `.bob/…`, `opencode.json` — into A's `/workspace`,
-after your laptop pushed its baseline in step 3. mocactl never writes local
+after your laptop pushed its baseline in step 4. mocactl never writes local
 agent configuration on a pull — those files can start MCP servers and hooks
 on your laptop, outside any sandbox — and a patch that touches them is
 applied not at all, `note.txt` included. So save the patch, review it, and
@@ -389,11 +431,11 @@ apply everything except those paths:
 
 ```bash
 mocactl sbx pull -o /tmp/a-to-laptop.patch   # A's changes, saved not applied
-# Skim it: B's work (note.txt), the harness configs written in 4a — and the
-# sbx section in AGENTS.md plus a new CLAUDE.md, which 4a's up also wrote
+# Skim it: B's work (note.txt), the harness configs written in 5a — and the
+# sbx section in AGENTS.md plus a new CLAUDE.md, which 5a's up also wrote
 # into A. The refusal names the exact paths; for this repo they are the six
 # below. AGENTS.md and CLAUDE.md are excluded for a second reason: step
-# 3's up already wrote the identical text on this laptop, and git apply is
+# 4's up already wrote the identical text on this laptop, and git apply is
 # atomic — leave them in and their collision ("patch does not apply",
 # "already exists in working directory") vetoes the whole patch, note.txt
 # included:
@@ -415,14 +457,14 @@ is the work, not the session.
 
 ```bash
 # Inside A first: A created B, A drove B, A pulled B's work back — so A
-# tears B down. 4c's pull left nothing unpulled, and the bare rm resolves
+# tears B down. 5c's pull left nothing unpulled, and the bare rm resolves
 # A's own binding (.sbx/ at /workspace), so no id is needed:
 mocactl sbx run --sandbox "$A" -- bash -c '
   set -a; . /workspace/kit/env; set +a
   export HOME=/workspace/kit/home
   export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
   cd /workspace
-  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 3)
+  export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 4)
   mocactl sbx rm
 '
 
@@ -430,6 +472,11 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 # delete the credential:
 mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
 mocactl sbx credentials delete sbx-cp
+
+# And the template — setup.sh's bracket. The sandboxes are gone (a retire
+# is refused while one runs on the build), so deactivate stops the worker,
+# freeing your memory allowance, and retire frees the template slot:
+./teardown.sh
 ```
 
 Both removals are the same bare command, one level apart: A's `rm`
@@ -440,9 +487,9 @@ into that level's `AGENTS.md`: live binding state, removed with the
 binding, not content. The config files (`.pi/`, `.bob/`, `.mcp.json`,
 `opencode.json`, `CLAUDE.md`) stay on disk — gitignored by this repo's
 root `.gitignore`. Watch the clock: the inner `rm` needs A's token
-alive, so teardown belongs in the same ~15-minute window as step 4.
+alive, so teardown belongs in the same ~15-minute window as step 5.
 
-## 6. What's left, after teardown
+## 7. What's left, after teardown
 
 ```bash
 cat "$DEMO/note.txt"                         # B's work, now on your laptop
@@ -462,15 +509,20 @@ work.
 | Symptom | Meaning |
 | ------- | ------- |
 | `this sandbox service does not offer egress credentials` (step 0) | The feature is off on the deployment. Operator action; nothing later in the demo can work around it. |
-| No `forwarder: listening` (step 3) | The template has no egress. Use an egress-enabled template for A (see the [appendix](#appendix-no-egress-template-available-making-your-own)). |
+| `mocactl sbx policy` failed (step 1) | The deployment has no template store. Operator action; this demo builds its own template, so it cannot run without one. |
+| `403 templates_not_enabled` on create (step 1) | No memory allowance is set for you (0 of 0 MiB). An admin gives it; `mocactl sbx quota` shows the line. |
+| `429 quota_exceeded` on create (step 1) | A `templates` or `buildsQueued` quota slot is full (`mocactl sbx quota`). Retire a template you no longer need, or wait out a queued build. |
+| `activate` exits 1: worker not installed (step 1) | The deployment has no template auto-install. An operator must install the build's worker; `mocactl sbx templates show no-agent-demo` says which. |
+| No `forwarder: listening` (step 4) | The booted template has no egress — this demo's template sets it, so a `MOCACTL_TEMPLATE_IMAGE` override dropped it. Rebuild with an egress-capable image. |
 | `403 destination_denied` | Not allow-all: the host you reached for is not on `moca-egress`'s allowlist. Operator action. |
-| `control plane: 401` (step 3) | The placeholder was **not** swapped: the credential is missing/stale (re-store, wait out the 60 s cache), the destination host does not match `$API_HOST`, or the feature is off. |
+| `control plane: 401` (step 4) | The placeholder was **not** swapped: the credential is missing/stale (re-store, wait out the 60 s cache), the destination host does not match `$API_HOST`, or the feature is off. |
 | `502 upstream_unverified` | The proxy cannot verify the control plane's certificate (private CA). Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
-| `fetch failed (ENOTFOUND)` from mocactl inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks; Node ≥ 24 or the v22 LTS backport) turns it on. |
-| `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 1, wait out the cache, re-run the step. |
-| Step 5's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure: the inner `up` (4a) wrote harness configs into A, and a patch touching them is applied not at all. Step 5's save-and-`git apply --exclude` flow exists for exactly this. |
-| Step 5's `git apply`: `patch does not apply` for `AGENTS.md`, `already exists in working directory` for `CLAUDE.md` | Expected if the excludes were left off: step 3's `up` already wrote the identical sbx section and `CLAUDE.md` on the laptop. `git apply` is atomic, so nothing was applied — `note.txt` included. Re-run with `--exclude=AGENTS.md --exclude=CLAUDE.md` added, as in step 5's block. |
-| A command in step 4 killed at ~14 min | The Exec timeout cap: token lifetime − 60 s. Split the work, or have the operator raise the token lifetime (5–60 min). |
+| `fetch failed (ENOTFOUND)` from mocactl inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 4/5 blocks; Node ≥ 24 or the v22 LTS backport) turns it on. |
+| `401`/`unauthorized` mid-session (step 5) | The stored API token expired (~15 min). Re-run step 2, wait out the cache, re-run the step. |
+| Step 6's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure: the inner `up` (5a) wrote harness configs into A, and a patch touching them is applied not at all. Step 6's save-and-`git apply --exclude` flow exists for exactly this. |
+| Step 6's `git apply`: `patch does not apply` for `AGENTS.md`, `already exists in working directory` for `CLAUDE.md` | Expected if the excludes were left off: step 4's `up` already wrote the identical sbx section and `CLAUDE.md` on the laptop. `git apply` is atomic, so nothing was applied — `note.txt` included. Re-run with `--exclude=AGENTS.md --exclude=CLAUDE.md` added, as in step 6's block. |
+| A command in step 5 killed at ~14 min | The Exec timeout cap: token lifetime − 60 s. Split the work, or have the operator raise the token lifetime (5–60 min). |
+| `retire` refused `409 build_in_use` (teardown) | A sandbox still runs on the template. Destroy A (it destroys B with it), then re-run `./teardown.sh`. |
 | `create` refused, quota | A + B + your other `up` worktrees share the 3-per-person default. `mocactl sbx list` shows them. |
 
 ## What this demo does not claim
@@ -480,62 +532,12 @@ work.
   calls as you, with no on-behalf-of principal. A narrowed, attributed grant
   ("may create sandboxes in template X") is the credential story still to be
   built — the shape is sketched in moca's ADR-0050 phase 2.
-- **Templates from inside.** A sandbox's mocactl can only use templates
-  that already exist; template *creation* is a laptop-side (or operator)
-  affair — see the appendix.
-
-## Appendix: no egress template available? Making your own
-
-Only if step 0 found no egress-enabled template on your deployment. The
-full walkthrough is moca's
-[Make a template from a container image](https://www.rossoctl.dev/moca/next/sandbox/how-to/template-from-image);
-this is the shape of it, with the choices this demo needs.
-
-A create is `mocactl sbx templates create --spec <file> --profile base`,
-then `mocactl sbx templates follow <id>` until the build registers. Before
-you start, check the preconditions:
-
-- **Template store on the deployment** — `mocactl sbx policy` must not
-  answer `400 invalid_request`. Without it you can only use the templates
-  your operator provides.
-- **An allowed registry** — the `Images` section of `mocactl sbx policy`
-  lists them; your image must be pinned by digest
-  (`repository@sha256:<64 hex>`, never a tag) from one of them.
-- **Quota** — a free `templates` slot and a `buildsQueued` slot
-  (`mocactl sbx quota`).
-- **Worker install** — unless your deployment has template auto-install,
-  an operator must install the built template's worker before any sandbox
-  can boot from it.
-
-Pick the base image with this demo's needs in mind: the guest must have
-**bash and git** (push/pull of the repo) and enough shell to run the
-preflight. The tutorial's worked example (`python:3.12-slim`) does *not*
-qualify — no git, no curl. The right base is moca's own sandbox image, the
-one the `default` template itself uses:
-
-```json
-{
-  "schema": "moca-sbx-template-spec/1",
-  "id": "no-agent-demo",
-  "description": "bash, git, Python 3, ripgrep — what this demo's guests need",
-  "image": "ghcr.io/rossoctl/moca-remote-worker@sha256:70f59799004e19c21ebfe55574bfc9face40238dff38e267ef27d75ffcd8b6c6",
-  "egress": true,
-  "guest_ram_mb": 256,
-  "vcpus": 1,
-  "tools": ["bash", "git", "python3", "rg"],
-  "probe": {
-    "cmd": "git --version && python3 -c 'print(6*7)'",
-    "expect": ["^git version ", "^42$"],
-    "expect_rc": 0,
-    "timeout_s": 120
-  },
-  "seed": ""
-}
-```
-
-(Spec shape from moca's own `default`, in
-`deploy/sbx/template-onboarding/examples/default.json`.) Once registered,
-use `TEMPLATE=no-agent-demo` in step 0 instead of `default`.
+- **Templates from inside.** A sandbox's mocactl can only *use* templates;
+  this demo's is made on the laptop (step 1), where your full login lives.
+  The injected token would authorize the same create from inside A — it
+  carries your full sandbox-service scope — but a build can outlive the
+  token's ~15-minute window (`follow` alone waits up to an hour), so
+  creation stays a laptop-side affair.
 
 ## Further reading (rossoctl/moca)
 
