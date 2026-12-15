@@ -325,13 +325,13 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 
   # The sandbox-side repo (push commits a baseline inside it) has no
   # exclude for kit/, and this push lists files by the exclusions the
-  # sandbox ships with: without this line, kit/ — A's state files — would
-  # be pushed into B, where they are useless (B runs no mocactl) and would
-  # ride back in every patch:
+  # sandbox ships with: without this line, kit/ — the two state files —
+  # would be pushed into B, where they are useless (B runs no mocactl)
+  # and would ride back in every patch:
   echo "kit/" >> .git/info/exclude
 
-  # B boots from the demo's own template too (kit/env carried the id in
-  # from step 1):
+  # B boots from the same template (kit/env carried the id in from
+  # step 1):
   mocactl sbx up --template "$MOCACTL_SBX_TEMPLATE"
 '
 ```
