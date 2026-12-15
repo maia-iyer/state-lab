@@ -29,6 +29,7 @@ check "no-agent.md is present"     test -f no-agent.md
 check "setup.sh is present"        test -f setup.sh
 check "setup.sh is executable"     test -x setup.sh
 check "setup.sh parses"            sh -n setup.sh
+check "Dockerfile is present"      test -f Dockerfile
 check "teardown.sh is present"     test -f teardown.sh
 check "teardown.sh is executable"  test -x teardown.sh
 check "teardown.sh parses"         sh -n teardown.sh
