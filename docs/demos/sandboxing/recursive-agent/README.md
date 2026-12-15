@@ -84,9 +84,12 @@ On the laptop:
   agent can fix is a good demo task). mocactl pushes the whole work tree,
   not just this directory.
 - A model to run the agent on: an **endpoint**, a **model id**, and an
-  **API key** for it — all three yours to choose (step 2 sets the first
-  two as shell variables and stores the third as an egress credential;
-  the key itself rides in from stdin, never argv or a file in the repo).
+  **API key** for it. The endpoint is yours to choose — the public
+  Anthropic API, an internal LiteLLM instance, any OpenAI-compatible or
+  Anthropic-style gateway — and so are the model id and the key (step 2
+  sets them as shell variables and stores the key as an egress
+  credential; the key itself rides in from stdin, never argv or a file in
+  the repo).
 
 **On templates:** a template is just the disk image and configuration a
 sandbox boots from — you can think of it as "which kind of sandbox." This
@@ -110,6 +113,11 @@ On the sandbox service instance (verified in step 0, not assumed):
 - **Allow-all egress** (`MOCA_EGRESS_ALLOW="*"`), or at minimum the
   control-plane API host, the exec host and your model endpoint's host
   allowlisted (the preflight in step 3 checks github.com too).
+- **Your model endpoint reachable from the KVM hosts** — free if you use
+  a public API; operator action for an internal LiteLLM (or any internal)
+  instance: its address range in `MOCA_EGRESS_PERMIT_CIDRS`, and its
+  certificate's CA in `MOCA_EGRESS_UPSTREAM_CA` if signed privately.
+  Moca's egress-credentials how-to (further reading) covers both.
 - **A template store** — `mocactl sbx policy` must answer, not `400`
   (step 1 checks). Without it you can only use the templates your operator
   provides, and this demo builds its own.
@@ -182,19 +190,37 @@ just the sandboxes.
 
 Two swapped credentials, both stored from your laptop, both presented by
 the egress proxy only to their one host, only for your sandboxes. First,
-the model you will run the agent on — the three things only you know:
+the model you will run the agent on. Of the five settings below, three
+are **yours to choose** and two are **matched to the endpoint** — they
+follow from how the endpoint talks, so pick the pair its row names and
+change nothing else about them:
 
 ```bash
-# Your model, your endpoint, your key. MODEL_API is the endpoint's API
-# family (pi's name for it): anthropic-messages for Anthropic-style
-# endpoints (the key is read from x-api-key), openai-completions for
-# OpenAI-compatible ones (the key is read from Authorization: Bearer).
-# MODEL_KIND is how the egress proxy must present the key — for the two
-# families above it matches MODEL_API:
-MODEL_ENDPOINT=https://api.anthropic.com
+# Yours to choose — the three things only you know:
+#
+#   MODEL_ENDPOINT  where the agent model calls go: an internal LiteLLM
+#                   instance, the public Anthropic API, any OpenAI-
+#                   compatible or Anthropic-style gateway
+#   MODEL           the model id the endpoint serves (for LiteLLM, a name
+#                   from its model list)
+#   MODEL_KEY       the endpoint API key, exported from wherever you keep
+#                   it — it reaches mocactl via stdin below, never argv
+#
+# Matched to the endpoint — not free choices:
+#
+#   endpoint                           MODEL_API            MODEL_KIND
+#   internal LiteLLM / OpenAI-compat    openai-completions    bearer
+#   Anthropic API (api.anthropic.com)   anthropic-messages    api-key
+#
+# MODEL_API is the API family pi speaks to the endpoint (pi's own
+# names); MODEL_KIND is the header the egress proxy presents the key in.
+# Both track the endpoint auth: LiteLLM and OpenAI-compatible gateways
+# read Authorization: Bearer, the Anthropic API reads x-api-key.
+MODEL_ENDPOINT=https://litellm.corp.example
 MODEL=claude-sonnet-4-5
-MODEL_API=anthropic-messages
-MODEL_KIND=api-key
+export MODEL_KEY
+MODEL_API=openai-completions
+MODEL_KIND=bearer
 
 # The endpoint's host, for the credential's destination (host[:port] is
 # fine; the path, if your endpoint has one, does not matter here):
@@ -202,15 +228,15 @@ MODEL_HOST=$(printf '%s' "$MODEL_ENDPOINT" | sed 's#^[a-z]*://##; s#/.*##')
 echo "$MODEL_HOST"
 ```
 
-Then the two stores. The model key rides in from stdin — never argv, never
-a file in the repo — and stays stored until you delete it (the teardown
-does):
+Then the two stores. The model key rides in from stdin — never argv,
+never a file in the repo — and stays stored until you delete it (the
+teardown does):
 
 ```bash
-# The model key (api-key presents it as x-api-key; bearer as
-# Authorization: Bearer — pi sends the placeholder either way, and the
-# proxy overwrites it in flight):
-printf %s "$ANTHROPIC_API_KEY" \
+# The model key (bearer presents it as Authorization: Bearer; api-key as
+# x-api-key — pi sends the placeholder either way, and the proxy
+# overwrites it in flight):
+printf %s "$MODEL_KEY" \
   | mocactl sbx credentials add sbx-model --host "$MODEL_HOST" --kind "$MODEL_KIND"
 
 # The control-plane token. Mint a fresh one by using the service, then
@@ -316,8 +342,9 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   # 5. The injected model credential works — and this check is the whole
   #    credential story in one line: A sends no key at all (no header, no
   #    env), yet the call authenticates, because the proxy presents yours
-  #    to $MODEL_ENDPOINT. Any answer but 401 means it worked. Swap the
-  #    path if your endpoint names its models differently:
+  #    to $MODEL_ENDPOINT. Any answer but 401 means it worked. LiteLLM,
+  #    OpenAI-compatible endpoints and the Anthropic API all serve
+  #    /v1/models; swap the path if yours names it differently:
   curl -s -o /dev/null -w "model endpoint: %{http_code}\n" "$MODEL_ENDPOINT/v1/models"
 '
 ```
@@ -489,7 +516,7 @@ mocactl sbx credentials delete sbx-model   # and revoke the key at the provider 
 # Clean up the laptop-side leftovers of the template build (gitignored,
 # but no reason to keep a Node tarball and a Pi install around):
 rm -rf kit
-unset ANTHROPIC_API_KEY
+unset MODEL_KEY
 ```
 
 Both removals are the same bare command, one level apart: A's `rm`
@@ -533,7 +560,8 @@ work, and only the work.
 | `403 destination_denied` | Not allow-all: the host you reached for is not on `moca-egress`'s allowlist — for this demo that includes your model endpoint's host. Operator action. |
 | `control plane: 401` (step 3) | The placeholder was **not** swapped: the credential is missing/stale (re-store, wait out the 60 s cache), the destination host does not match `$API_HOST`, or the feature is off. |
 | `model endpoint: 401` (step 3) | The model key was **not** presented: the credential is missing (re-store, wait out the 60 s cache), `--host` does not match the endpoint's host, or `--kind` does not match what the endpoint reads (`api-key` for x-api-key, `bearer` for Authorization). |
-| `502 upstream_unverified` | The proxy cannot verify the destination's certificate (private CA). Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
+| `502 upstream_unreachable` to the model endpoint | The KVM hosts cannot reach the endpoint's address — the usual case is an internal LiteLLM instance outside their ranges. Operator adds its range to `MOCA_EGRESS_PERMIT_CIDRS`. |
+| `502 upstream_unverified` | The proxy cannot verify the destination's certificate — an internal model endpoint with a private CA. Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
 | `fetch failed (ENOTFOUND)` from mocactl or Pi inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks) turns it on. |
 | Pi: model not found / no provider `demo` | The `-m "demo/$MODEL"` pattern does not match models.json: check that step 3 wrote `$MODEL`/`$MODEL_API` as you meant them (`cat /workspace/state/home/.pi/agent/models.json` in A), and that step 4b sources the same `state/env`. |
 | `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 2's control-plane pair, wait out the cache, re-run the step. |
