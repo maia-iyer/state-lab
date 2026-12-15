@@ -218,8 +218,9 @@ two).
 The auth file is a complete login as far as mocactl is concerned, and it
 carries **no secret**: the token is the published placeholder, and
 everything the guest needs to act as you is injected by the egress proxy
-at call time (the agent version, [README.md](README.md), is the one that
-still puts a real model key in a guest). One quoting rule for the blocks
+at call time (the agent version, [README.md](README.md), injects the model
+key the same way — swapped at the proxy, so its guests hold no secret
+either). One quoting rule for the blocks
 below: `run -- CMD…` passes each argument as its own word, so compound
 commands go through `bash -c '…'` — and the comments inside those
 single-quoted blocks avoid apostrophes, which would end the quote.

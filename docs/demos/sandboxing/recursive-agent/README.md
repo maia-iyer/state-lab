@@ -10,7 +10,7 @@ your laptop
    ▼
 sandbox A ────────── the agent lives here (a microVM per command)
    │  mocactl sbx up / run / pull      ← full CLI, run by hand inside A
-   │  pi -p "fix the failing test"     ← the agent thinks in A
+   │  pi -p -m <model> "fix the test"  ← the agent thinks in A
    ▼
 sandbox B ────────── every tool call runs here (a fresh microVM per command)
 ```
@@ -20,36 +20,46 @@ that agent's commands run in a third. `mocactl` works identically at every
 level.
 
 > Prefer to strip the agent out? [`no-agent.md`](no-agent.md) runs the same
-> recursion with plain hand-run commands — and puts no secret of any kind
-> in a guest.
+> recursion with plain hand-run commands.
 
-**The credential story is the point.** Nothing here puts a long-lived
-credential in a guest:
+**The credential story is the point.** Nothing here puts a secret of any
+kind in a guest:
 
 - A's `mocactl` sends `Authorization: Bearer moca-placeholder` — a constant
   that authenticates nothing anywhere (it gets `401` sent straight to any
   host).
-- The KVM host's egress proxy (`moca-egress`) intercepts TLS to the sandbox
-  control plane and swaps the placeholder for a real, short-lived **API
-  token** you stored from your laptop (`mocactl sbx credentials add`). The
-  token is valid ~15 minutes, is bounded by your quota (3 sandboxes), and
-  every call it makes is audited as you.
+- A's Pi sends that same published placeholder to your model endpoint, in
+  whatever header the endpoint reads (`x-api-key` for Anthropic-style,
+  `Authorization` for Bearer-style) — again a non-secret.
+- The KVM host's egress proxy (`moca-egress`) intercepts TLS to both hosts
+  and swaps the placeholder for the real thing: a short-lived **API token**
+  for the sandbox control plane (stored from your laptop, valid ~15 minutes,
+  bounded by your quota, every call audited as you) and your **model key**
+  for the model endpoint (stored from your laptop, presented only to that
+  host, only for your sandboxes).
 - Your refresh token — the long-lived family root — never leaves your
   laptop's `~/.config/mocactl`.
 
-The honest trade, said out loud: for the token's lifetime the guest holds
-your *full* sandbox-service scope, not a narrowed grant, and the audit log
-shows no on-behalf-of principal. A scoped, attributed delegation credential
-is future work; this demo documents the boundary, not the destination.
+The honest trades, said out loud: for the token's ~15-minute life the guest
+holds your *full* sandbox-service scope, not a narrowed grant, and the audit
+log shows no on-behalf-of principal. And the model key is a real, long-lived
+secret that now lives in one place besides your laptop — the host's
+credential store — until you delete it (the teardown does); keep it narrow,
+and revoke it at the provider when the demo is done. Scoped, attributed
+delegation is future work; this demo documents the boundary, not the
+destination.
 
-Everything below is run **by hand**: each block is one copy-paste command on
-your laptop (or, where marked, inside a sandbox). No wrapper scripts. Run
-the laptop blocks in **one shell, from this directory** —
+Everything between the bracket scripts is run **by hand**: each block is one
+copy-paste command on your laptop (or, where marked, inside a sandbox). The
+bracket itself is two scripts — `setup.sh agent` makes this demo's template
+(step 1), `teardown.sh agent` retires it — and nothing between them wraps
+anything. Run the laptop blocks in **one shell, from this directory** —
 `docs/demos/sandboxing/recursive-agent`, *not* the repo root: the agent's
-task (step 4b) is to create `note.txt` here (`run-tests.sh` cds to its
-own directory), so this is where the work you pull back in step 5 lands.
-The `$VARIABLES` set along the way (`$ROOT`, `$TEMPLATE`, `$API_HOST`,
-`$A`) are reused by later blocks.
+task (step 4b) is to create `note.txt` here (`run-tests.sh` cds to its own
+directory), so this is where the work you pull back in step 5 lands. The
+`$VARIABLES` set along the way (`$ROOT`, `$TEMPLATE`, `$API_HOST`, `$A`, and
+the model set `$MODEL_ENDPOINT`/`$MODEL`/`$MODEL_API`/`$MODEL_KIND`) are
+reused by later blocks.
 
 One path rule to know: `mocactl` resolves everything to the **git
 work-tree root** — it pushes the whole tree from there, and writes its
@@ -64,22 +74,48 @@ On the laptop:
 - `mocactl`, logged in to the sandbox service
   (`mocactl sbx login --control-plane-url https://<api-host>`, done once).
 - `jq`.
+- `podman`, logged in to ghcr.io (`podman login ghcr.io` with a GitHub
+  PAT that has `write:packages`) — step 1 builds the demo's image and
+  pushes it there, under `GHCR_OWNER` (your GitHub username, exported in
+  your shell).
+- `npm` (Node 22+) — step 1 installs Pi into the demo's image.
 - A git work tree to work in — this demo assumes you run every laptop
   block from this directory; the tree can be any repo (a failing test the
   agent can fix is a good demo task). mocactl pushes the whole work tree,
   not just this directory.
-- An Anthropic API key (or whichever model provider your `pi` uses) in
-  `$ANTHROPIC_API_KEY`.
+- A model to run the agent on: an **endpoint**, a **model id**, and an
+  **API key** for it — all three yours to choose (step 2 sets the first
+  two as shell variables and stores the third as an egress credential;
+  the key itself rides in from stdin, never argv or a file in the repo).
+
+**On templates:** a template is just the disk image and configuration a
+sandbox boots from — you can think of it as "which kind of sandbox." This
+demo does not lean on the deployment's `default`: step 1 makes the demo's
+own (`agent-demo`), built on the image moca's own `default` builds from —
+the remote-worker image (bash, git, Python 3) plus the three things it
+lacks and this demo's inner level needs, Node, mocactl and Pi — with the
+one property the credential story needs: **egress-enabled**, meaning its
+guests have a loopback forwarder on `127.0.0.1:3128`, which is how the
+credential injection reaches them. A boots from it (B needs none of the
+three, so it boots from the deployment's `default`), and nothing is
+installed into either by hand: what the image carries is in every VM, on
+`PATH`, and never rides in a push or a pull. What the image deliberately
+does *not* carry: the model key (never in an image, never in a guest) and
+the model/endpoint choice (state, written into A after it exists — step 3).
 
 On the sandbox service instance (verified in step 0, not assumed):
 
 - Version **v0.12.0 or later**.
 - **Egress credentials enabled** (`SBX_EGRESS_CREDENTIALS=1`).
 - **Allow-all egress** (`MOCA_EGRESS_ALLOW="*"`), or at minimum the
-  control-plane API host, the exec host, the model API host, the npm registry
-  and nodejs.org allowlisted.
-- An **egress-enabled template** — the default, on most deployments (this
-  step verifies it).
+  control-plane API host, the exec host and your model endpoint's host
+  allowlisted (the preflight in step 3 checks github.com too).
+- **A template store** — `mocactl sbx policy` must answer, not `400`
+  (step 1 checks). Without it you can only use the templates your operator
+  provides, and this demo builds its own.
+- **A memory allowance for you** — an admin gives it; step 1's build is
+  charged to it while it stands active (`mocactl sbx quota` shows the
+  line).
 
 ## 0. Preflight — verify, don't assume
 
@@ -87,11 +123,6 @@ On the sandbox service instance (verified in step 0, not assumed):
 # The credentials feature is on. "does not offer egress credentials" = stop:
 # the operator must enable it before this demo can work.
 mocactl sbx credentials presets
-
-# Templates you can create A from. Confirm the default template has
-# egress (the Egress column) — this is what A and B boot from:
-mocactl sbx templates list
-TEMPLATE=default
 
 # mocactl's pushes and bindings live at the git work-tree root; capture it
 # once (works from any subdirectory of the tree):
@@ -110,84 +141,95 @@ API_HOST=$(jq -r .controlPlaneUrl ~/.config/mocactl/sbx-auth.json | sed 's#https
 echo "$API_HOST"
 ```
 
-## 1. Store the control-plane credential (per session, ~15 min)
+## 1. Make this demo's template (laptop, once)
 
-Mint a fresh API token by using the service, then store it as the egress
-credential for the control-plane host. The proxy presents it only to that
-host, only for your sandboxes.
+One script brackets the template's whole lifecycle: it builds the demo's
+image, pushes it to ghcr.io under your name, writes the spec naming its
+digest, checks it against the policy, queues the build, follows it to
+registration, and starts its worker.
 
 ```bash
-# Force a refresh of your cached API token...
-mocactl sbx list >/dev/null
+GHCR_OWNER=<your GitHub username> ./setup.sh agent
+TEMPLATE=agent-demo
+```
 
-# ...store it (any 15-minute window starts here):
+What goes in the image: moca's remote-worker base (bash, git, Python 3 —
+what the deployment's own `default` builds from) plus the three things it
+lacks and this demo's inner level needs — Node 22, mocactl, and Pi, the
+coding agent step 4b runs. Node and mocactl are downloaded on the laptop
+into `kit/` (gitignored; where your network trust lives); Pi is installed
+there too (`npm install --os=linux --cpu=x64`, so a macOS or ARM laptop
+bakes the right platform natives for the x86_64 KVM hosts — Pi itself is
+pure JS). The `Dockerfile.agent` COPYs all three in; the spec's probe
+(`node --version && mocactl --version && pi --version`) refuses to register
+the build unless the image really carries them. The spec is otherwise the
+shape of moca's own `default`: 256 MiB / 1 vCPU, egress on.
+
+Why ghcr.io is necessary: the deployment's build host must pull the image
+from a registry its policy allowlists, so `setup.sh` pushes it under your
+`GHCR_OWNER` and names it by digest. GHCR starts every package private and
+the build host pulls anonymously — flip the package to public once, after
+the first push; the script verifies the anonymous pull and tells you
+exactly this if it fails.
+
+Re-runs are cheap: with the template already registered the script only
+re-activates it (`FORCE=1` rebuilds). The honest cost: an active build
+holds memory from your allowance for as long as the template stands —
+which is why the teardown at the end retires it (`teardown.sh agent`), not
+just the sandboxes.
+
+## 2. Store the credentials (the model key once; the control-plane token per session, ~15 min)
+
+Two swapped credentials, both stored from your laptop, both presented by
+the egress proxy only to their one host, only for your sandboxes. First,
+the model you will run the agent on — the three things only you know:
+
+```bash
+# Your model, your endpoint, your key. MODEL_API is the endpoint's API
+# family (pi's name for it): anthropic-messages for Anthropic-style
+# endpoints (the key is read from x-api-key), openai-completions for
+# OpenAI-compatible ones (the key is read from Authorization: Bearer).
+# MODEL_KIND is how the egress proxy must present the key — for the two
+# families above it matches MODEL_API:
+MODEL_ENDPOINT=https://api.anthropic.com
+MODEL=claude-sonnet-4-5
+MODEL_API=anthropic-messages
+MODEL_KIND=api-key
+
+# The endpoint's host, for the credential's destination (host[:port] is
+# fine; the path, if your endpoint has one, does not matter here):
+MODEL_HOST=$(printf '%s' "$MODEL_ENDPOINT" | sed 's#^[a-z]*://##; s#/.*##')
+echo "$MODEL_HOST"
+```
+
+Then the two stores. The model key rides in from stdin — never argv, never
+a file in the repo — and stays stored until you delete it (the teardown
+does):
+
+```bash
+# The model key (api-key presents it as x-api-key; bearer as
+# Authorization: Bearer — pi sends the placeholder either way, and the
+# proxy overwrites it in flight):
+printf %s "$ANTHROPIC_API_KEY" \
+  | mocactl sbx credentials add sbx-model --host "$MODEL_HOST" --kind "$MODEL_KIND"
+
+# The control-plane token. Mint a fresh one by using the service, then
+# store it (any 15-minute window starts here):
+mocactl sbx list >/dev/null
 jq -r .apiToken ~/.config/mocactl/sbx-auth.json \
   | mocactl sbx credentials add sbx-cp --host "$API_HOST" --kind bearer
 ```
 
-Re-run both commands whenever a later step answers `401` — the stored token
-dies with its own 15-minute life, and your laptop's refreshes do not extend
-the stored copy. The proxy caches a credential for up to 60 s after a change,
-so the very first request after a re-store may still carry the old one.
+Re-run the second pair whenever a later step answers `401` — the stored
+token dies with its own 15-minute life, and your laptop's refreshes do not
+extend the stored copy. The model key has no such clock: it is your key,
+and the proxy holds it until you delete the credential. The proxy caches a
+credential for up to 60 s after a change, so the very first request after
+a store may still carry the old one (or none).
 
-## 2. Assemble the agent kit (laptop, once)
-
-Everything A's guest needs that its template lacks. Keep it in `kit/` **in
-this directory** (the next step keeps `kit/` out of every push and pull).
-
-```bash
-mkdir -p kit/home/.config/mocactl kit/bin
-
-# Node 22+ for the guest (x86_64; check `uname -m` inside a sandbox if unsure).
-# Take the current v22 LTS linux-x64 tarball:
-NODE_VER=$(curl -fsSL https://nodejs.org/dist/index.json \
-  | jq -r 'map(select(.version|startswith("v22.")))[0].version')
-curl -fsSL -o kit/node.tar.xz \
-  "https://nodejs.org/dist/$NODE_VER/node-$NODE_VER-linux-x64.tar.xz"
-
-# mocactl as a single self-contained file (same artifact install-mocactl.sh
-# uses; needs only Node 22+). Or copy your own: cp "$(command -v mocactl)" kit/
-curl -fsSL -o kit/mocactl.mjs \
-  https://github.com/rossoctl/moca/releases/latest/download/mocactl.mjs
-
-# A `mocactl` command for PATH (put writes files without the exec bit):
-cat > kit/bin/mocactl <<'EOF'
-#!/bin/sh
-exec node /workspace/kit/mocactl.mjs "$@"
-EOF
-chmod +x kit/bin/mocactl
-
-# A's login: your sbx auth state with the real token swapped for the
-# placeholder and the refresh token removed — a refresh-less cached login is
-# a state mocactl is built to serve (it sends the bearer as-is and never
-# tries to refresh; a 401 surfaces as a clean "unauthorized").
-jq '.apiToken = "moca-placeholder"
-    | del(.refreshToken, .refreshExpiresAt)
-    | .expiresAt = 2000000000' \
-  ~/.config/mocactl/sbx-auth.json > kit/home/.config/mocactl/sbx-auth.json
-
-# The model key and the control-plane URL A's mocactl uses (must match the
-# auth file's controlPlaneUrl — it does, both come from the same login):
-cat > kit/env <<EOF
-ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY
-MOCACTL_SBX_URL=https://$API_HOST
-EOF
-chmod 600 kit/env
-```
-
-> The model key is the one secret this demo does put in a guest — A needs it
-> to call the model API, and egress-credential injection does not fit
-> Anthropic's `x-api-key` header. It is a demo trade, not a pattern to copy:
-> keep the key narrow and revoke it after.
-
-## 3. Sandbox A — create, load the kit, verify
+## 3. Sandbox A — create, write its state, verify
 
 ```bash
-# Keep the kit out of push and pull (yours only, never committed). Use the
-# git dir, not a relative .git/ — from this subdirectory .git/ does not
-# exist:
-echo 'kit/' >> "$(git rev-parse --git-dir)/info/exclude"
-
 # A. mocactl pushes the whole work tree from $ROOT and binds there — read
 # the id from there too (it also writes agent-config.json, harness configs
 # for sandboxes; this demo configures Pi by hand, so ignore it):
@@ -195,70 +237,70 @@ mocactl sbx up --template "$TEMPLATE"
 A=$(jq -r .id "$ROOT/.sbx/sandbox.json")
 echo "A = $A"
 
-# Load the kit (put sends any size, in 14 MiB parts, and writes under
-# /workspace, so each destination mirrors its kit path). The directories
-# must exist first — the kit is excluded from push, so nothing else made them:
-# Make the kit's directories (run quotes each argument, so a compound
-# command goes through sh -c — see the note below):
-mocactl sbx run --sandbox "$A" -- sh -c 'mkdir -p /workspace/kit/bin /workspace/kit/home/.config/mocactl'
-mocactl sbx put kit/node.tar.xz --sandbox "$A" --fromfile kit/node.tar.xz
-mocactl sbx put kit/mocactl.mjs --sandbox "$A" --fromfile kit/mocactl.mjs
-mocactl sbx put kit/bin/mocactl --sandbox "$A" --fromfile kit/bin/mocactl
-mocactl sbx put kit/env --sandbox "$A" --fromfile kit/env
-mocactl sbx put kit/home/.config/mocactl/sbx-auth.json --sandbox "$A" \
-  --fromfile kit/home/.config/mocactl/sbx-auth.json
-
-# Unpack Node — the template has no xz binary, so python3's stdlib (tarfile
-# + lzma) does the unpacking instead. Expect a RuntimeWarning from tarfile
-# (exploit hardening on RHEL-family Python): it clears some mode bits, so
-# the node binary gets its exec bit back afterwards — then install Pi from
-# the npm registry (egress is verified in the next check; if your
-# instance's allowlist has no registry, copy your laptop's pi install in
-# as a tarball instead):
-mocactl sbx run --sandbox "$A" -- bash -c '
-  set -e
-  python3 - <<PY
-import tarfile
-tarfile.open("/workspace/kit/node.tar.xz").extractall("/workspace/kit")
-PY
-  mv /workspace/kit/node-v22* /workspace/kit/node
-  chmod +x /workspace/kit/node/bin/node   # hardened tarfile may clear exec bits
-  chmod +x /workspace/kit/bin/mocactl     # put writes files without the exec bit
-  export PATH=/workspace/kit/node/bin:$PATH
-  npm install --prefix /workspace/kit/pi @earendil-works/pi-coding-agent
+# A's state, in one command: the two files mocactl inside A needs, plus
+# Pi's model config — everything else A's guests need (Node, mocactl, Pi)
+# came baked into the image step 1 built. No secret among them: the key Pi
+# presents is the published placeholder. The values ride in as env on the
+# command line (run quotes each argument, so a compound command goes
+# through bash -c):
+mocactl sbx run --sandbox "$A" -- \
+  env MOCACTL_SBX_URL="https://$API_HOST" \
+      MODEL_ENDPOINT="$MODEL_ENDPOINT" MODEL="$MODEL" MODEL_API="$MODEL_API" \
+  bash -c '
+  mkdir -p /workspace/state/home/.config/mocactl /workspace/state/home/.pi/agent
+  printf "%s\n" "MOCACTL_SBX_URL=$MOCACTL_SBX_URL" \
+                "MODEL_ENDPOINT=$MODEL_ENDPOINT" "MODEL=$MODEL" > /workspace/state/env
+  # A refresh-less cached login: the token is the published placeholder
+  # (a deliberate non-secret — the SBX0 constant the secret scanner knows),
+  # the expiry is far future, and no refresh token exists. mocactl is built
+  # to serve this state: it sends the bearer as-is and never tries to
+  # refresh; a 401 surfaces as a clean "unauthorized":
+  printf "{\"apiToken\":\"moca-placeholder\",\"controlPlaneUrl\":\"%s\",\"expiresAt\":2000000000}\n" \
+    "$MOCACTL_SBX_URL" > /workspace/state/home/.config/mocactl/sbx-auth.json # gitleaks:allow
+  # Pi model config — one custom provider naming your endpoint and model
+  # (pi reads it from ~/.pi/agent/models.json under HOME=/workspace/state/home).
+  # The apiKey is the same published placeholder: the egress proxy swaps it
+  # for the real key in flight, so no real key is ever written in A:
+  printf "{\"providers\":{\"demo\":{\"baseUrl\":\"%s\",\"api\":\"%s\",\"apiKey\":\"moca-placeholder\",\"models\":[{\"id\":\"%s\"}]}}}\n" \
+    "$MODEL_ENDPOINT" "$MODEL_API" "$MODEL" > /workspace/state/home/.pi/agent/models.json # gitleaks:allow
 '
 ```
 
-Each `run` (and `put`) is one command in a **fresh VM**; only `/workspace`
-persists between them. That is why the kit lives under `/workspace/kit`.
+Each `run` is one command in a **fresh VM**; only `/workspace` persists
+between them. That is why the three state files live under
+`/workspace/state`, and everything else A needs came baked into the image:
+image content is there in every VM, on `PATH`, and never rides in a push
+or a pull, while `/workspace` state must be written after the sandbox
+exists and kept out of every push by hand (step 4a does that for these
+files). Pi's session state lands under the same `/workspace/state/home`
+(it writes `~/.pi/…`), so it too carries across A's fresh VMs.
 
-Note the quoting rule the blocks above follow: `run -- CMD…` passes each
-argument as its own word — it runs *exactly* what you type — so anything
-with spaces, pipes, variables or globs must go through `sh -c '…'` (or
-`bash -c '…'`, as the preflight and step 4 do). A single-quoted command
-string like `-- 'mkdir -p a b'` is one argument, and the guest tries to
-execute the whole string as one command name. For the same reason, the
-comments inside those single-quoted blocks are written without
-apostrophes: to the laptop shell an apostrophe ends the quote, silently
-truncating the script — or hanging the prompt on an unmatched one.
+None of the three files carries a secret: the two tokens are the published
+placeholder, and everything the guest needs to act as you — control plane
+*and* model endpoint — is injected by the egress proxy at call time. One
+quoting rule for the blocks below: `run -- CMD…` passes each argument as
+its own word, so compound commands go through `bash -c '…'` — and the
+comments inside those single-quoted blocks avoid apostrophes, which would
+end the quote.
 
 Now the preflight that needed a guest, all inside A. Each line names what it
 proves; expected results follow the block.
 
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
-  set -a; . /workspace/kit/env; set +a
+  set -a; . /workspace/state/env; set +a
   export NODE_USE_ENV_PROXY=1
 
   # 1. The egress forwarder exists (no "listening" = the template has no
   #    egress; pick another template or stop):
-  (exec 3<>/dev/tcp/127.0.0.1:3128) && echo "forwarder: listening"
+  (exec 3<>/dev/tcp/127.0.0.1/3128) && echo "forwarder: listening"
 
   # 2. Egress reaches the world (403 destination_denied = not allow-all):
   curl -s -o /dev/null -w "github: %{http_code}\n" https://api.github.com
 
-  # 3. The injected credential works (200 = the proxy swapped the
-  #    placeholder for your stored API token; 401 = it did not).
+  # 3. The injected control-plane credential works (200 = the proxy
+  #    swapped the placeholder for your stored API token; 401 = it did
+  #    not).
   #    (The trailing comment marks the placeholder as a deliberate
   #    non-secret for the secret scanner; it is the SBX0 published constant.)
   curl -s -o /dev/null -w "control plane: %{http_code}\n" \
@@ -268,92 +310,109 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   #    the guest has no DNS, and Node fetch ignores the forwarder
   #    https_proxy unless NODE_USE_ENV_PROXY (above) says otherwise —
   #    every mocactl call in step 4 dies ENOTFOUND without it.
-  HOME=/workspace/kit/home PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH \
+  HOME=/workspace/state/home \
     mocactl sbx list >/dev/null && echo "mocactl: control plane reachable"
+
+  # 5. The injected model credential works — and this check is the whole
+  #    credential story in one line: A sends no key at all (no header, no
+  #    env), yet the call authenticates, because the proxy presents yours
+  #    to $MODEL_ENDPOINT. Any answer but 401 means it worked. Swap the
+  #    path if your endpoint names its models differently:
+  curl -s -o /dev/null -w "model endpoint: %{http_code}\n" "$MODEL_ENDPOINT/v1/models"
 '
 ```
 
 Expected: `forwarder: listening`, `github: 200`, `control plane: 200`,
-`mocactl: control plane reachable` (a harmless `EnvHttpProxyAgent is
-experimental` warning may precede it).
+`mocactl: control plane reachable`, `model endpoint: 200` (a harmless
+`EnvHttpProxyAgent is experimental` warning may precede the middle lines).
 
 That fourth check exists because the guest has **no DNS**: hostnames
 resolve only through the egress forwarder, which the VM exposes as
-`https_proxy`/`HTTPS_PROXY`. curl, git and npm honor those variables;
-Node's `fetch` does not — and mocactl and Pi are Node programs.
-`NODE_USE_ENV_PROXY=1` turns proxy support on for `fetch` (Node ≥ 24,
-backported to the v22 LTS line the kit downloads), so every block below
-that runs a Node program inside a sandbox sets it. The same holds one
-level down: B's guests have no DNS either.
+`https_proxy`. curl, git and npm honor it; Node's `fetch` does not — and
+mocactl and Pi are Node programs. `NODE_USE_ENV_PROXY=1` turns proxy
+support on for `fetch` (Node ≥ 24, backported to the v22 LTS line the
+image carries), so every block below that runs a Node program inside a
+sandbox sets it. The same holds one level down: B's guests have no DNS
+either.
 
 ## 4. The recursive session, by hand
 
 Three commands on the laptop; the middle one is the demo. Run them within one
-~15-minute credential window (re-store per step 1 between them if you pause).
-Every command is a fresh VM in A; `/workspace` — the repo, the kit, Pi's
-session state under `kit/home` — carries across.
+~15-minute credential window (re-store per step 2 between them if you pause).
+Every command is a fresh VM in A; `/workspace` — the repo, the state —
+carries across.
 
 **4a. Inside A: create B and push the repo.**
 
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
-  set -a; . /workspace/kit/env; set +a
-  export HOME=/workspace/kit/home
-  export PATH=/workspace/kit/bin:/workspace/kit/node/bin:/workspace/kit/pi/node_modules/.bin:$PATH
+  set -a; . /workspace/state/env; set +a
+  export HOME=/workspace/state/home
   cd /workspace
 
   # No DNS in the guest — Node fetch needs the forwarder (see step 3):
   export NODE_USE_ENV_PROXY=1
 
-  # The sandbox-side repo (push commits a baseline inside it) did not get
-  # the laptop info/exclude, and this push lists files by the exclusions
-  # the sandbox ships with: without this line, kit/ — the model key, the
-  # Node tarball — would be pushed into B (and refused: files over 12 MiB).
-  echo "kit/" >> .git/info/exclude
+  # The sandbox-side repo (push commits a baseline inside it) has no
+  # exclude for state/, and this push lists files by the exclusions the
+  # sandbox ships with: without this line, state/ — the three state files,
+  # two of them placeholders and none of them secrets — would be pushed
+  # into B, where they are useless (B runs no mocactl) and would ride
+  # back in every patch:
+  echo "state/" >> .git/info/exclude
 
+  # B runs no mocactl, no Node and no Pi, so the deployment default is
+  # enough for it — the work the agent gives it below is network-free; a
+  # task that needs more needs a template that has it:
   mocactl sbx up
-  cat .sbx/sandbox.json
 '
 ```
 
 This is the same `up` you ran on your laptop in step 3 — run by mocactl
-*inside a sandbox*, authenticated as you by the injected token. It creates B
-(against your 3-sandbox quota: A + B + your laptop's `up` worktrees share
-it), pushes A's `/workspace` tree into it, and writes `.pi/mcp.json` +
-`.pi/settings.json` so Pi's only tools are the seven sandbox tools, aimed at
-B. B's id is in the printed `sandbox.json` — handy for `mocactl sbx
-list`, though you will not need it: the teardown has A remove B itself,
-through its own binding.
+*inside a sandbox*, authenticated as you by the injected token. It creates
+B (against your 3-sandbox quota: A + B + your laptop's `up` worktrees share
+it), pushes A's `/workspace` tree into it, and writes `.sbx/sandbox.json`
+in A — so from here on, mocactl commands run in A's `/workspace` target B
+automatically, no id needed. It also writes harness configs —
+`.pi/mcp.json` + `.pi/settings.json` — into A's `/workspace`, and in this
+demo they are the opposite of inert: they are what pins Pi's tools to B
+(the next step runs Pi with them approved). They also ride along in step
+5's patch, which is why step 5 pulls the way it does.
 
 **4b. Inside A: run the agent.** One command, one Exec; everything the agent
 does happens in B.
 
 ```bash
 mocactl sbx run --sandbox "$A" --timeout 800 -- bash -c '
-  set -a; . /workspace/kit/env; set +a
-  export HOME=/workspace/kit/home
-  export PATH=/workspace/kit/bin:/workspace/kit/node/bin:/workspace/kit/pi/node_modules/.bin:$PATH
+  set -a; . /workspace/state/env; set +a
+  export HOME=/workspace/state/home
   cd /workspace
-  export NODE_USE_ENV_PROXY=1   # Pi model-API calls are Node fetch too
-  pi -p -a "Fix the failing test and run the suite"
+
+  # No DNS in the guest — Pi model calls and the inner mocactl are Node
+  # fetch (see step 3):
+  export NODE_USE_ENV_PROXY=1
+  pi -p -a -m "demo/$MODEL" "Fix the failing test and run the suite"
 '
 ```
 
-`-p` is headless (no trust prompt); `-a` approves the project's `.pi`
-config for this run. Pi's model-API calls are Node `fetch` too, so the
-block's `NODE_USE_ENV_PROXY=1` carries them through the forwarder (the
-model host must be on the allowlist — see "What you need"). The timeout
-(≤ 840 s at the default 15-minute token
-lifetime) caps the whole agent session; each of its tool calls in B is capped
-the same way against B's token. Pick a task that fits.
+`-p` is headless (no trust prompt); `-a` approves the `.pi` config step 4a
+wrote, so Pi's only tools are the seven sandbox tools, aimed at B; `-m`
+picks your model off the provider step 3 wrote into models.json. Two
+credential flows leave A during this run, both through the forwarder: the
+model calls carry the placeholder key the proxy swaps for yours, and every
+tool call (create a VM in B, run the suite, pull the result back) is an
+inner `mocactl` call carrying the placeholder the proxy swaps for your
+control-plane token. Each of Pi's commands in B is capped the same way
+against B's token; the outer `--timeout` (≤ 840 s at the default
+15-minute token lifetime) caps the whole agent session — pick a task that
+fits.
 
 **4c. Inside A: bring B's work back, and look at what B reached.**
 
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
-  set -a; . /workspace/kit/env; set +a
-  export HOME=/workspace/kit/home
-  export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
+  set -a; . /workspace/state/env; set +a
+  export HOME=/workspace/state/home
   cd /workspace
   export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 3)
   mocactl sbx pull --apply
@@ -361,25 +420,37 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 '
 ```
 
-`pull --apply` applies B's patch to A's `/workspace` tree. `egress` lists
-every host B connected to, from the host's egress proxy — the audit trail of
-the innermost sandbox.
+`pull --apply` applies B's patch to A's `/workspace` tree — here `applied
+the sandbox's changes to 1 file`: `note.txt`, B's only change. `egress`
+lists every host B connected to, from the host's egress proxy — the audit
+trail of the innermost sandbox. For this demo's network-free task the
+expected answer is `0 events; complete; open (not sealed yet)` followed by
+the digest of the *empty* event log (`sha256:e3b0c442…`): B's guests
+reached no host at all (the agent's model calls left from A, not B), and
+the log stays open — unsealed — until B is destroyed. (The two commands
+run as separate processes, so their output may interleave.)
 
 ## 5. Bring the work home
 
+A plain `pull --apply` refuses here, by design. The patch coming back from
+A carries more than B's work: the inner `up` (step 4a) also wrote harness
+configs — `.pi/mcp.json`, `.bob/…`, `opencode.json` — into A's `/workspace`,
+after your laptop pushed its baseline in step 3. mocactl never writes local
+agent configuration on a pull — those files can start MCP servers and hooks
+on your laptop, outside any sandbox — and a patch that touches them is
+applied not at all, `note.txt` included. So save the patch, review it, and
+apply everything except those paths:
+
 ```bash
 mocactl sbx pull -o /tmp/a-to-laptop.patch   # A's changes, saved not applied
-# Skim it: the agent's work (note.txt), the harness configs the inner up
-# (step 4a) wrote into A — and the sbx section in AGENTS.md plus a new
-# CLAUDE.md, which that up also wrote into A. A plain `pull --apply`
-refuses here, by design: mocactl never writes local agent configuration
-on a pull — those files can start MCP servers and hooks on your laptop,
-outside any sandbox — and a patch that touches them is applied not at
-all, note.txt included. AGENTS.md and CLAUDE.md are excluded for a
-second reason: step 3's up already wrote the identical text on this
-laptop, and git apply is atomic — leave them in and their collision
-("patch does not apply", "already exists in working directory") vetoes
-the whole patch, note.txt included:
+# Skim it: B's work (note.txt), the harness configs written in 4a — and the
+# sbx section in AGENTS.md plus a new CLAUDE.md, which 4a's up also wrote
+# into A. The refusal names the exact paths; for this repo they are the six
+# below. AGENTS.md and CLAUDE.md are excluded for a second reason: step 3's
+# up already wrote the identical text on this laptop, and git apply is
+# atomic — leave them in and their collision ("patch does not apply",
+# "already exists in working directory") vetoes the whole patch, note.txt
+# included:
 git -C "$ROOT" apply \
   --exclude=.bob/mcp.json --exclude=.bob/settings.json \
   --exclude=.mcp.json --exclude=.pi/mcp.json --exclude=.pi/settings.json \
@@ -401,19 +472,24 @@ is the work, not the session.
 # tears B down. 4c's pull left nothing unpulled, and the bare rm resolves
 # A's own binding (.sbx/ at /workspace), so no id is needed:
 mocactl sbx run --sandbox "$A" -- bash -c '
-  set -a; . /workspace/kit/env; set +a
-  export HOME=/workspace/kit/home
-  export PATH=/workspace/kit/bin:/workspace/kit/node/bin:$PATH
+  set -a; . /workspace/state/env; set +a
+  export HOME=/workspace/state/home
   cd /workspace
   export NODE_USE_ENV_PROXY=1   # mocactl is Node fetch (see step 3)
   mocactl sbx rm
 '
 
-# Then on the laptop: destroy A — the same bare rm, one level up — and
-# delete the credential:
+# Then on the laptop: destroy A — the same bare rm, one level up — delete
+# both credentials, and retire the template:
 mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
 mocactl sbx credentials delete sbx-cp
-unset ANTHROPIC_API_KEY       # and revoke the key at the provider
+mocactl sbx credentials delete sbx-model   # and revoke the key at the provider if done with it
+./teardown.sh agent
+
+# Clean up the laptop-side leftovers of the template build (gitignored,
+# but no reason to keep a Node tarball and a Pi install around):
+rm -rf kit
+unset ANTHROPIC_API_KEY
 ```
 
 Both removals are the same bare command, one level apart: A's `rm`
@@ -434,46 +510,66 @@ git -C "$ROOT" status --short                # ?? note.txt — and nothing else
 ```
 
 No pathspec on the `git status`: the point is that nothing else shows.
-The entire two-sandbox recursion — kit, credentials, agent, bindings,
-harness configs — leaves exactly one trace in git's view, `note.txt`.
-The sbx section left with `rm`; the config files are gitignored; and a
-new file never appears in `git diff`, which is why the comparison runs
-against `git status`. What survived the round trip is the work, and
-only the work.
+The entire two-sandbox recursion — template, state, credentials, agent,
+bindings, harness configs — leaves exactly one trace in git's view,
+`note.txt`. The sbx section left with `rm`; the config files are
+gitignored; and a new file never appears in `git diff`, which is why the
+comparison runs against `git status`. What survived the round trip is the
+work, and only the work.
 
 ## Troubleshooting
 
 | Symptom | Meaning |
 | ------- | ------- |
 | `this sandbox service does not offer egress credentials` (step 0) | The feature is off on the deployment. Operator action; nothing later in the demo can work around it. |
-| No `forwarder: listening` (step 3) | The template has no egress. Use an egress-enabled template for A. |
-| `403 destination_denied` | Not allow-all: the host you reached for is not on `moca-egress`'s allowlist. Operator action. |
+| `mocactl sbx policy` failed (step 1) | The deployment has no template store. Operator action; this demo builds its own template, so it cannot run without one. |
+| `403 templates_not_enabled` on create (step 1) | No memory allowance is set for you (0 of 0 MiB). An admin gives it; `mocactl sbx quota` shows the line. |
+| `429 quota_exceeded` on create (step 1) | A `templates` or `buildsQueued` quota slot is full (`mocactl sbx quota`). Retire a template you no longer need, or wait out a queued build. |
+| `activate` exits 1: worker not installed (step 1) | The deployment has no template auto-install. An operator must install the build's worker; `mocactl sbx templates show agent-demo` says which. |
+| `podman push` to ghcr.io refused (`denied`) | Not logged in, or the PAT lacks `write:packages`. `podman login ghcr.io` with a PAT that has it. |
+| `setup.sh`: "the package is not publicly readable" | The GHCR package is private and the template build host pulls it anonymously. Flip it public (GitHub: Packages → `agent-demo` → Package settings → Change visibility → Public), then re-run `./setup.sh agent`. |
+| `podman build` cannot pull `ghcr.io/rossoctl/moca-remote-worker` | The base image needs ghcr.io pull auth: `podman login ghcr.io`. |
+| No `forwarder: listening` (step 3) | The template's guests have no egress forwarder. The spec asks for egress, so this is the deployment's egress proxy off for them — operator action. |
+| `403 destination_denied` | Not allow-all: the host you reached for is not on `moca-egress`'s allowlist — for this demo that includes your model endpoint's host. Operator action. |
 | `control plane: 401` (step 3) | The placeholder was **not** swapped: the credential is missing/stale (re-store, wait out the 60 s cache), the destination host does not match `$API_HOST`, or the feature is off. |
-| `502 upstream_unverified` | The proxy cannot verify the control plane's certificate (private CA). Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
-| `fetch failed (ENOTFOUND)` from mocactl or Pi inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks; Node ≥ 24 or the v22 LTS backport) turns it on. |
-| `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 1, wait out the cache, re-run the step. |
+| `model endpoint: 401` (step 3) | The model key was **not** presented: the credential is missing (re-store, wait out the 60 s cache), `--host` does not match the endpoint's host, or `--kind` does not match what the endpoint reads (`api-key` for x-api-key, `bearer` for Authorization). |
+| `502 upstream_unverified` | The proxy cannot verify the destination's certificate (private CA). Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
+| `fetch failed (ENOTFOUND)` from mocactl or Pi inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks) turns it on. |
+| Pi: model not found / no provider `demo` | The `-m "demo/$MODEL"` pattern does not match models.json: check that step 3 wrote `$MODEL`/`$MODEL_API` as you meant them (`cat /workspace/state/home/.pi/agent/models.json` in A), and that step 4b sources the same `state/env`. |
+| `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 2's control-plane pair, wait out the cache, re-run the step. |
+| Step 5's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure: the inner `up` (4a) wrote harness configs into A, and a patch touching them is applied not at all. Step 5's save-and-`git apply --exclude` flow exists for exactly this. |
+| Step 5's `git apply`: `patch does not apply` for `AGENTS.md`, `already exists in working directory` for `CLAUDE.md` | Expected if the excludes were left off: step 3's `up` already wrote the identical sbx section and `CLAUDE.md` on the laptop. `git apply` is atomic, so nothing was applied — `note.txt` included. Re-run with `--exclude=AGENTS.md --exclude=CLAUDE.md` added, as in step 5's block. |
 | A command in step 4 killed at ~14 min | The Exec timeout cap: token lifetime − 60 s. Split the work, or have the operator raise the token lifetime (5–60 min). |
+| `retire` refused `409 build_in_use` (teardown) | A sandbox still runs on the template. Destroy A (it destroys B with it), then re-run `./teardown.sh agent`. |
 | `create` refused, quota | A + B + your other `up` worktrees share the 3-per-person default. `mocactl sbx list` shows them. |
-| `pip`/Python HTTPS inside a sandbox fails `400` | Fixed after the v0.12.0 release candidate (HTTP/1.0 CONNECT); curl/git/Node are unaffected. Not needed by this demo. |
 
 ## What this demo does not claim
 
-- **Scoped delegation.** The injected token carries your full
+- **Scoped delegation.** The injected control-plane token carries your full
   sandbox-service scope for its ~15-minute life; the audit log shows the
   calls as you, with no on-behalf-of principal. A narrowed, attributed grant
   ("may create sandboxes in template X") is the credential story still to be
   built — the shape is sketched in moca's ADR-0050 phase 2.
-- **Templates from inside.** A sandbox's mocactl can only use templates
-  that already exist; template *creation* is a laptop-side (or operator)
-  affair — see `no-agent.md`'s appendix.
+- **A narrowed model grant.** The model key is presented whole to your
+  model endpoint: whatever the key may do, the agent's calls may do, billed
+  to you and attributed to nobody narrower. Use a key scoped to the one
+  model if your provider offers it, and delete the credential (the teardown
+  does) as soon as the demo is done.
+- **Templates from inside.** A sandbox's mocactl can only *use* templates;
+  this demo's is made on the laptop (step 1), where your full login lives.
+  The injected token would authorize the same create from inside A — it
+  carries your full sandbox-service scope — but a build can outlive the
+  token's ~15-minute window (`follow` alone waits up to an hour), so
+  creation stays a laptop-side affair.
 - **A resident agent.** Every process in A dies with its command; the agent
   runs within one Exec. `lease+processes` (which could host a long-lived
   inner service) is off pending its security review.
 
 ## Further reading (rossoctl/moca)
 
-- `docs/sandbox/` — the sandbox service user guide; `docs/api/client-guide.md`
-  — the token table this demo leans on.
+- `docs/sandbox/` — the sandbox service user guide; `docs/sandbox/how-to/
+  egress-credentials.md` — the credential store this demo leans on, kinds
+  included; `docs/api/client-guide.md` — the token table.
 - `docs/adrs/0042` (SBX0), `0039` (rotating refresh tokens), `0046` (egress
   credentials), `0048` (lease mode), `0050` (grant-bound egress, phase 2).
 - `remote-worker/internal/egress/` — the proxy: `MOCA_EGRESS_ALLOW`,
@@ -481,4 +577,4 @@ only the work.
 
 ---
 
-_Assisted-By: Claude Code_
+_Assisted-By: Pi_
