@@ -1,10 +1,11 @@
 # Nested sandboxes, no agent: one sandbox driving another
 
-This is the stripped-down version of [`README.md`](README.md): the same
-recursion, minus the agent. Sandbox **A** — created and driven from your
+Sandbox **A** — created and driven from your
 laptop — uses `mocactl` to create and drive a second sandbox **B**. No Pi,
 no model API key, nothing thinking on its own: every command is run by hand,
-by you, through two levels of `mocactl`.
+by you, through two levels of `mocactl`. (The extension of this demo,
+[`../recursive-agent/`](../recursive-agent/), puts a coding agent inside A
+and adds a second swapped credential for it — read that one after this.)
 
 ```
 your laptop
@@ -45,7 +46,7 @@ copy-paste command on your laptop (or, where marked, inside a sandbox). The
 bracket itself is two scripts — `setup.sh` makes this demo's template
 (step 1), `teardown.sh` retires it — and nothing between them wraps
 anything. Run the laptop blocks in **one shell, from this directory** —
-`docs/demos/sandboxing/recursive-agent`, *not* the repo root: the work
+`docs/demos/sandboxing/nested-sandboxes`, *not* the repo root: the work
 block (step 4b) writes `note.txt` here, so this is where the work you
 pull back in step 5 lands. The `$VARIABLES` set along the way (`$ROOT`,
 `$TEMPLATE`, `$API_HOST`, `$A`) are reused by later blocks.
@@ -113,7 +114,7 @@ mocactl sbx credentials presets
 ROOT=$(git rev-parse --show-toplevel)
 
 # This demo's directory — where the pulled note.txt (steps 4b/5) lands:
-DEMO=$ROOT/docs/demos/sandboxing/recursive-agent
+DEMO=$ROOT/docs/demos/sandboxing/nested-sandboxes
 ```
 
 The remaining preflight runs inside a sandbox, so it happens in step 3, right
@@ -218,9 +219,9 @@ two).
 The auth file is a complete login as far as mocactl is concerned, and it
 carries **no secret**: the token is the published placeholder, and
 everything the guest needs to act as you is injected by the egress proxy
-at call time (the agent version, [README.md](README.md), injects the model
-key the same way — swapped at the proxy, so its guests hold no secret
-either). One quoting rule for the blocks
+at call time (the agent version, [../recursive-agent/](../recursive-agent/),
+injects a model key the same way — swapped at the proxy, so its guests hold
+no secret either). One quoting rule for the blocks
 below: `run -- CMD…` passes each argument as its own word, so compound
 commands go through `bash -c '…'` — and the comments inside those
 single-quoted blocks avoid apostrophes, which would end the quote.
@@ -263,8 +264,8 @@ experimental` warning may precede it).
 That fourth check exists because the guest has **no DNS**: hostnames
 resolve only through the egress forwarder, which the VM exposes as
 `https_proxy`. curl, git and npm honor it; Node's `fetch` does not — and
-mocactl is a Node program (Pi, in [README.md](README.md)'s agent version,
-is another). `NODE_USE_ENV_PROXY=1` turns proxy support on for `fetch`, so
+mocactl is a Node program (Pi, in the [../recursive-agent/](../recursive-agent/)
+agent version, is another). `NODE_USE_ENV_PROXY=1` turns proxy support on for `fetch`, so
 every block below that runs a Node program inside a sandbox sets it. The
 same holds one level down: B's guests have no DNS either.
 
@@ -323,7 +324,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 
   export NODE_USE_ENV_PROXY=1   # the inner mocactl is Node fetch (step 3)
   mocactl sbx run -- bash -c "
-    cd /workspace/docs/demos/sandboxing/recursive-agent
+    cd /workspace/docs/demos/sandboxing/nested-sandboxes
     # Your work, in B. This demo ships a tiny suite (run-tests.sh) in
     # this directory of the repo B was pushed; swap the block for your
     # own task when your tree is a different repo:

@@ -3,22 +3,11 @@
 # sandboxes are gone: a retire is refused (409 build_in_use) while a live
 # sandbox runs on the build, and a live sandbox keeps the worker's memory
 # charged to your allowance.
-#
-# Usage:
-#   ./teardown.sh           retires no-agent-demo (setup.sh's no-arg build)
-#   ./teardown.sh agent     retires agent-demo (setup.sh agent)
 
 set -eu
 cd "$(dirname "$0")"
 
-case "${1:-}" in
-    "") TEMPLATE_ID=no-agent-demo ;;
-    agent) TEMPLATE_ID=agent-demo ;;
-    *)
-        echo "usage: $0 [agent]   (no argument: the no-agent template)" >&2
-        exit 2
-        ;;
-esac
+TEMPLATE_ID=agent-demo
 
 if ! mocactl sbx templates show "$TEMPLATE_ID" >/dev/null 2>&1; then
     echo "teardown.sh: no template $TEMPLATE_ID — nothing to do"

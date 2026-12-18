@@ -12,7 +12,8 @@ VM.
 
 | Demo | The angle | Status |
 | ---- | --------- | ------ |
-| [`recursive-agent/`](recursive-agent/) | A Pi agent inside a sandbox drives a second sandbox through the full `mocactl sbx` surface, from a template the demo builds itself. Model key and control-plane token are both swapped in by the egress proxy — no secret of any kind in a guest. | Sketch |
+| [`nested-sandboxes/`](nested-sandboxes/) | One sandbox drives another through hand-run `mocactl` — the recursion with nothing thinking on its own. The egress proxy swaps a placeholder for a short-lived control-plane token: no secret of any kind in a guest. | Validated |
+| [`recursive-agent/`](recursive-agent/) | The same recursion with a Pi agent inside the outer sandbox, driving the inner one through the full `mocactl sbx` surface. A second swapped credential — the model key — joins the token; still no secret of any kind in a guest. | Validated |
 
 <!-- One row per demo. -->
 

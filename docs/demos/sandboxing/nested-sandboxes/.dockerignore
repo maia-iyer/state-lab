@@ -1,0 +1,8 @@
+# The build context carries only the public artifacts the Dockerfile COPYs
+# in — everything else in this directory (kit/ included, which holds the
+# downloaded artifacts and deployment state) never reaches the image or
+# podman VM, so no future Dockerfile edit can bake a secret into a
+# publishable image.
+*
+!kit/node.tar.gz
+!kit/mocactl.mjs
