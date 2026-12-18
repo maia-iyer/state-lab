@@ -2,10 +2,10 @@
 # (bash, git, Python 3 — what the deployment's own default template builds
 # from) plus the three things this demo's inner level needs in sandbox A:
 # Node 22, mocactl, and Pi, the coding agent that thinks there and drives
-# sandbox B. The no-agent sibling, ../nested-sandboxes/, bakes the same
-# minus Pi.
+# sandbox B. Dockerfile, this directory, is the same minus Pi — what
+# ../nested-sandboxes/ boots its A from.
 #
-# Built and pushed by `setup.sh` (podman), then named by digest in the
+# Built and pushed by `setup.sh agent` (podman), then named by digest in the
 # agent-demo template spec — the probe there (pi --version) is the proof this
 # image baked Pi in. Nothing per-deployment (and no secret of any kind) goes
 # in: the model key never enters any image or guest — the egress proxy swaps

@@ -43,9 +43,10 @@ is future work; this demo documents the boundary, not the destination.
 
 Everything between the bracket scripts is run **by hand**: each block is one
 copy-paste command on your laptop (or, where marked, inside a sandbox). The
-bracket itself is two scripts — `setup.sh` makes this demo's template
-(step 1), `teardown.sh` retires it — and nothing between them wraps
-anything. Run the laptop blocks in **one shell, from this directory** —
+bracket itself is two scripts, shared with [`../recursive-agent/`](../recursive-agent/)
+in [`../common/`](../common/) — `../common/setup.sh` makes this demo's
+template (step 1), `../common/teardown.sh` retires it — and nothing between
+them wraps anything. Run the laptop blocks in **one shell, from this directory** —
 `docs/demos/sandboxing/nested-sandboxes`, *not* the repo root: the work
 block (step 4b) writes `note.txt` here, so this is where the work you
 pull back in step 5 lands. The `$VARIABLES` set along the way (`$ROOT`,
@@ -128,22 +129,24 @@ echo "$API_HOST"
 
 ## 1. Make this demo's template (laptop, once)
 
-One script brackets the template's whole lifecycle: it builds the demo's
-image, pushes it to ghcr.io under your name, writes the spec naming its
-digest, checks it against the policy, queues the build, follows it to
-registration, and starts its worker.
+One script brackets the template's whole lifecycle — the same script the
+agent demo runs with an argument, which is why it lives in `../common/`:
+it builds the demo's image, pushes it to ghcr.io under your name, writes
+the spec naming its digest, checks it against the policy, queues the
+build, follows it to registration, and starts its worker.
 
 ```bash
-GHCR_OWNER=<your GitHub username> ./setup.sh
+GHCR_OWNER=<your GitHub username> ../common/setup.sh
 TEMPLATE=no-agent-demo
 ```
 
 What goes in the image: moca's remote-worker base (bash, git, Python 3 —
 what the deployment's own `default` builds from) plus the two things it
 lacks and this demo's inner level needs, Node 22 and mocactl — downloaded
-on the laptop into `kit/` (gitignored; where your network trust lives) and
-`COPY`ed in by the `Dockerfile`. The spec is otherwise the shape of moca's
-own `default`: 256 MiB / 1 vCPU, egress on, and a probe
+on the laptop into `../common/kit/` (gitignored; where your network trust
+lives) and `COPY`ed in by `../common/Dockerfile`. The spec is otherwise
+the shape of moca's own `default`: 256 MiB / 1 vCPU, egress on, and a
+probe
 (`node --version && mocactl --version`) that refuses to register the build
 unless the image really carries them.
 
@@ -157,8 +160,8 @@ exactly this if it fails.
 Re-runs are cheap: with the template already registered the script only
 re-activates it (`FORCE=1` rebuilds). The honest cost: an active build
 holds memory from your allowance for as long as the template stands —
-which is why the teardown at the end retires it (`teardown.sh`), not just
-the sandboxes.
+which is why the teardown at the end retires it (`../common/teardown.sh`),
+not just the sandboxes.
 
 ## 2. Store the control-plane credential (per session, ~15 min)
 
@@ -416,7 +419,7 @@ mocactl sbx credentials delete sbx-cp
 # And the template — setup.sh's bracket. The sandboxes are gone (a retire
 # is refused while one runs on the build), so deactivate stops the worker,
 # freeing your memory allowance, and retire frees the template slot:
-./teardown.sh
+../common/teardown.sh
 ```
 
 Both removals are the same bare command, one level apart: A's `rm`
@@ -454,7 +457,7 @@ work.
 | `429 quota_exceeded` on create (step 1) | A `templates` or `buildsQueued` quota slot is full (`mocactl sbx quota`). Retire a template you no longer need, or wait out a queued build. |
 | `activate` exits 1: worker not installed (step 1) | The deployment has no template auto-install. An operator must install the build's worker; `mocactl sbx templates show no-agent-demo` says which. |
 | `podman push` to ghcr.io refused (`denied`) | Not logged in, or the PAT lacks `write:packages`. `podman login ghcr.io` with a PAT that has it. |
-| `setup.sh`: "the package is not publicly readable" | The GHCR package is private and the template build host pulls it anonymously. Flip it public (GitHub: Packages → `no-agent-demo` → Package settings → Change visibility → Public), then re-run `setup.sh`. |
+| `setup.sh`: "the package is not publicly readable" | The GHCR package is private and the template build host pulls it anonymously. Flip it public (GitHub: Packages → `no-agent-demo` → Package settings → Change visibility → Public), then re-run `../common/setup.sh`. |
 | `podman build` cannot pull `ghcr.io/rossoctl/moca-remote-worker` | The base image needs ghcr.io pull auth: `podman login ghcr.io`. |
 | No `forwarder: listening` (step 3) | The template's guests have no egress forwarder. The spec asks for egress, so this is the deployment's egress proxy off for them — operator action. |
 | `403 destination_denied` | Not allow-all: the host you reached for is not on `moca-egress`'s allowlist. Operator action. |
@@ -465,7 +468,7 @@ work.
 | Step 5's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure: the inner `up` (4a) wrote harness configs into A, and a patch touching them is applied not at all. Step 5's save-and-`git apply --exclude` flow exists for exactly this. |
 | Step 5's `git apply`: `patch does not apply` for `AGENTS.md`, `already exists in working directory` for `CLAUDE.md` | Expected if the excludes were left off: step 3's `up` already wrote the identical sbx section and `CLAUDE.md` on the laptop. `git apply` is atomic, so nothing was applied — `note.txt` included. Re-run with `--exclude=AGENTS.md --exclude=CLAUDE.md` added, as in step 5's block. |
 | A command in step 4 killed at ~14 min | The Exec timeout cap: token lifetime − 60 s. Split the work, or have the operator raise the token lifetime (5–60 min). |
-| `retire` refused `409 build_in_use` (teardown) | A sandbox still runs on the template. Destroy A (it destroys B with it), then re-run `./teardown.sh`. |
+| `retire` refused `409 build_in_use` (teardown) | A sandbox still runs on the template. Destroy A (it destroys B with it), then re-run `../common/teardown.sh`. |
 | `create` refused, quota | A + B + your other `up` worktrees share the 3-per-person default. `mocactl sbx list` shows them. |
 
 ## What this demo does not claim

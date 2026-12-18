@@ -44,9 +44,11 @@ done. The token's full-scope-for-its-life trade is the nested demo's,
 unchanged here.
 
 The rules of the road are the nested demo's, unchanged: every block
-between the bracket scripts (`setup.sh` makes this demo's template,
-step 1; `teardown.sh` retires it) is one hand-run copy-paste command, in
-**one shell, from this directory** — `docs/demos/sandboxing/recursive-agent`
+between the bracket scripts — `../common/setup.sh agent` makes this
+demo's template (step 1), `../common/teardown.sh agent` retires it; both
+live in `../common/`, shared with the nested demo — is one hand-run
+copy-paste command, in **one shell, from this directory** —
+`docs/demos/sandboxing/recursive-agent`
 — because the agent's task (step 4b) creates `note.txt` here
 (`run-tests.sh` cds to its own directory), and this is where the work you
 pull back in step 5 lands; and `mocactl` resolves everything to the git
@@ -120,22 +122,24 @@ echo "$API_HOST"
 ## 1. Make this demo's template (laptop, once)
 
 ```bash
-GHCR_OWNER=<your GitHub username> ./setup.sh
+GHCR_OWNER=<your GitHub username> ../common/setup.sh agent
 TEMPLATE=agent-demo
 ```
 
-One script brackets the template's whole lifecycle — what it does, why
-the image goes to ghcr.io, and the re-run / memory-allowance story are
-the [nested demo's step
+One script brackets the template's whole lifecycle — `../common/setup.sh`,
+shared with the nested demo (which runs it without the argument); what it
+does, why the image goes to ghcr.io, and the re-run / memory-allowance
+story are the [nested demo's step
 1](../nested-sandboxes/README.md#1-make-this-demos-template-laptop-once),
 unchanged. What goes in this demo's image: moca's remote-worker base
 plus the three things the inner level needs — Node 22, mocactl, and Pi,
 the coding agent step 4b runs. Node and mocactl are downloaded on the
-laptop into `kit/` (gitignored; where your network trust lives); Pi is
-installed there too (`npm install --os=linux --cpu=x64`, so a macOS or
-ARM laptop bakes the right platform natives for the x86_64 KVM hosts —
-Pi itself is pure JS). The `Dockerfile` COPYs all three in; the spec's
-probe (`node --version && mocactl --version && pi --version`) refuses to
+laptop into `../common/kit/` (gitignored; where your network trust
+lives); Pi is installed there too (`npm install --os=linux --cpu=x64`,
+so a macOS or ARM laptop bakes the right platform natives for the x86_64
+KVM hosts — Pi itself is pure JS). The `../common/Dockerfile.agent`
+COPYs all three in; the spec's probe
+(`node --version && mocactl --version && pi --version`) refuses to
 register the build unless the image really carries them.
 
 ## 2. Store the credentials (the model key once; the control-plane token per session, ~15 min)
@@ -456,11 +460,11 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
 mocactl sbx credentials delete sbx-cp
 mocactl sbx credentials delete sbx-model   # and revoke the key at the provider if done with it
-./teardown.sh
+../common/teardown.sh agent
 
 # Clean up the laptop-side leftovers of the template build (gitignored,
 # but no reason to keep a Node tarball and a Pi install around):
-rm -rf kit
+rm -rf ../common/kit
 unset MODEL_KEY
 ```
 
@@ -469,7 +473,7 @@ The nested demo's teardown notes hold — the symmetric bare `rm`, the
 needs A's token alive, so teardown belongs in the same ~15-minute window
 as step 4). This demo's additions: both credentials are deleted
 (`sbx-model` too — and revoke the key at the provider if you are done
-with it), and `kit/` holds a Pi install worth clearing.
+with it), and `../common/kit/` holds a Pi install worth clearing.
 
 ## 6. What's left, after teardown
 

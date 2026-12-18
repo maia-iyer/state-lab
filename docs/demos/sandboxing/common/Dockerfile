@@ -1,7 +1,9 @@
-# The recursive-agent demo's sandbox image: moca's remote-worker (bash, git,
-# Python 3, ripgrep — what the deployment's own default template builds
-# from) plus the two things it lacks and this demo's inner level needs:
-# Node 22, to run mocactl, and mocactl itself.
+# The nested-sandboxes demo's sandbox image: moca's remote-worker (bash,
+# git, Python 3, ripgrep — what the deployment's own default template
+# builds from) plus the two things it lacks and that demo's inner level
+# needs: Node 22, to run mocactl, and mocactl itself. Dockerfile.agent,
+# this directory, is the same plus Pi — what ../recursive-agent/ boots its
+# A from.
 #
 # Built and pushed by setup.sh (podman), then named by digest in the
 # template spec — the probe there is the proof this image baked the kit.

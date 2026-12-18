@@ -25,17 +25,17 @@ check() {
     fi
 }
 
-check "README.md is present"       test -f README.md
-check "setup.sh is present"         test -f setup.sh
-check "setup.sh is executable"      test -x setup.sh
-check "setup.sh parses"             sh -n setup.sh
-check "Dockerfile is present"       test -f Dockerfile
-check "teardown.sh is present"      test -f teardown.sh
-check "teardown.sh is executable"   test -x teardown.sh
-check "teardown.sh parses"          sh -n teardown.sh
-check "run-tests.sh is present"     test -f run-tests.sh
-check "run-tests.sh is executable"  test -x run-tests.sh
-check "run-tests.sh parses"         sh -n run-tests.sh
+check "README.md is present"                      test -f README.md
+check "../common/setup.sh is present"              test -f ../common/setup.sh
+check "../common/setup.sh is executable"           test -x ../common/setup.sh
+check "../common/setup.sh parses"                  sh -n ../common/setup.sh
+check "../common/Dockerfile.agent is present"      test -f ../common/Dockerfile.agent
+check "../common/teardown.sh is present"           test -f ../common/teardown.sh
+check "../common/teardown.sh is executable"        test -x ../common/teardown.sh
+check "../common/teardown.sh parses"               sh -n ../common/teardown.sh
+check "run-tests.sh is present"                    test -f run-tests.sh
+check "run-tests.sh is executable"                 test -x run-tests.sh
+check "run-tests.sh parses"                         sh -n run-tests.sh
 
 # The test the agent is asked to fix (step 4b): it starts red and goes green
 # once the agent has written note.txt.
