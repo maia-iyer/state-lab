@@ -200,7 +200,10 @@ change nothing else about them:
 #
 #   MODEL_ENDPOINT  where the agent model calls go: an internal LiteLLM
 #                   instance, the public Anthropic API, any OpenAI-
-#                   compatible or Anthropic-style gateway
+#                   compatible or Anthropic-style gateway. Keep any path
+#                   prefix in it: pi uses the value verbatim as its base
+#                   URL, and OpenAI-compatible endpoints typically live
+#                   under /v1 (the Anthropic API does not)
 #   MODEL           the model id the endpoint serves (for LiteLLM, a name
 #                   from its model list)
 #   MODEL_KEY       the endpoint API key, exported from wherever you keep
@@ -216,14 +219,14 @@ change nothing else about them:
 # names); MODEL_KIND is the header the egress proxy presents the key in.
 # Both track the endpoint auth: LiteLLM and OpenAI-compatible gateways
 # read Authorization: Bearer, the Anthropic API reads x-api-key.
-MODEL_ENDPOINT=https://litellm.corp.example
+MODEL_ENDPOINT=https://litellm.corp.example/v1
 MODEL=claude-sonnet-4-5
 export MODEL_KEY
 MODEL_API=openai-completions
 MODEL_KIND=bearer
 
 # The endpoint's host, for the credential's destination (host[:port] is
-# fine; the path, if your endpoint has one, does not matter here):
+# fine; a path prefix rides along harmlessly — the sed below strips it):
 MODEL_HOST=$(printf '%s' "$MODEL_ENDPOINT" | sed 's#^[a-z]*://##; s#/.*##')
 echo "$MODEL_HOST"
 ```
@@ -283,8 +286,9 @@ mocactl sbx run --sandbox "$A" -- \
   # refresh; a 401 surfaces as a clean "unauthorized":
   printf "{\"apiToken\":\"moca-placeholder\",\"controlPlaneUrl\":\"%s\",\"expiresAt\":2000000000}\n" \
     "$MOCACTL_SBX_URL" > /workspace/state/home/.config/mocactl/sbx-auth.json # gitleaks:allow
-  # Pi model config — one custom provider naming your endpoint and model
-  # (pi reads it from ~/.pi/agent/models.json under HOME=/workspace/state/home).
+  # Pi model config — one custom provider naming your endpoint and model,
+  # in the minimal shape (the paragraph below covers fuller catalogs).
+  # Pi reads it from ~/.pi/agent/models.json under HOME=/workspace/state/home.
   # The apiKey is the same published placeholder: the egress proxy swaps it
   # for the real key in flight, so no real key is ever written in A:
   printf "{\"providers\":{\"demo\":{\"baseUrl\":\"%s\",\"api\":\"%s\",\"apiKey\":\"moca-placeholder\",\"models\":[{\"id\":\"%s\"}]}}}\n" \
@@ -308,6 +312,15 @@ quoting rule for the blocks below: `run -- CMD…` passes each argument as
 its own word, so compound commands go through `bash -c '…'` — and the
 comments inside those single-quoted blocks avoid apostrophes, which would
 end the quote.
+
+The minimal model entry above is all pi needs to run one model, but pi
+fills in conservative defaults for the metadata it lacks (a 128 000-token
+context window, a 16 384-token output limit, no reasoning), and one entry
+cannot name a second model. If your endpoint serves a catalog — several
+models, real context windows, thinking-level maps — write the fuller
+shape into the same file by hand (pi's model-config documentation lists
+the fields). The credential rule is unchanged: every value real except
+`apiKey`, which stays the published placeholder.
 
 Now the preflight that needed a guest, all inside A. Each line names what it
 proves; expected results follow the block.
@@ -344,7 +357,10 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   #    env), yet the call authenticates, because the proxy presents yours
   #    to $MODEL_ENDPOINT. Any answer but 401 means it worked. LiteLLM,
   #    OpenAI-compatible endpoints and the Anthropic API all serve
-  #    /v1/models; swap the path if yours names it differently:
+  #    /v1/models; if your MODEL_ENDPOINT carries its own path (the /v1 an
+  #    OpenAI-compatible base usually includes), the URL doubles up — any
+  #    answer but 401 still proves the swap, so a 404 is fine, or trim the
+  #    path to suit:
   curl -s -o /dev/null -w "model endpoint: %{http_code}\n" "$MODEL_ENDPOINT/v1/models"
 '
 ```

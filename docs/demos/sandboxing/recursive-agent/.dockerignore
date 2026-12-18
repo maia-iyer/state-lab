@@ -8,3 +8,5 @@
 !kit/mocactl.mjs
 !kit/pi
 !kit/pi/**
+!kit/config
+!kit/config/**
