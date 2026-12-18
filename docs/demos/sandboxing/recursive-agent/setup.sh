@@ -133,7 +133,7 @@ SPEC=$(mktemp)
 trap 'rm -f "$SPEC" "$DIGEST_FILE"' EXIT
 if [ "$MODE" = agent ]; then
     PROBE_CMD='node --version && mocactl --version && pi --version'
-    PROBE_EXPECT='["^v22\\.", "^CLI version: ", "^\\d+\\.\\d+"]'
+    PROBE_EXPECT='["^v22\\.", "^CLI version: ", "^[0-9]+\\.[0-9]+"]'
     DESCRIPTION='recursive-agent demo (agent flow): bash, git, Python 3, Node, mocactl, Pi — what its guests need'
 else
     PROBE_CMD='node --version && mocactl --version'

@@ -10,7 +10,7 @@ your laptop
    ▼
 sandbox A ────────── the agent lives here (a microVM per command)
    │  mocactl sbx up / run / pull      ← full CLI, run by hand inside A
-   │  pi -p -m <model> "fix the test"  ← the agent thinks in A
+   │  pi -p --model <model> "fix the test"  ← the agent thinks in A
    ▼
 sandbox B ────────── every tool call runs here (a fresh microVM per command)
 ```
@@ -434,13 +434,13 @@ mocactl sbx run --sandbox "$A" --timeout 800 -- bash -c '
   # No DNS in the guest — Pi model calls and the inner mocactl are Node
   # fetch (see step 3):
   export NODE_USE_ENV_PROXY=1
-  pi -p -a -m "demo/$MODEL" "Fix the failing test and run the suite"
+  pi -p -a --model "demo/$MODEL" "Fix the failing test and run the suite"
 '
 ```
 
 `-p` is headless (no trust prompt); `-a` approves the `.pi` config step 4a
-wrote, so Pi's only tools are the seven sandbox tools, aimed at B; `-m`
-picks your model off the provider step 3 wrote into models.json. Two
+wrote, so Pi's only tools are the seven sandbox tools, aimed at B;
+`--model` picks your model off the provider step 3 wrote into models.json. Two
 credential flows leave A during this run, both through the forwarder: the
 model calls carry the placeholder key the proxy swaps for yours, and every
 tool call (create a VM in B, run the suite, pull the result back) is an
@@ -579,7 +579,7 @@ work, and only the work.
 | `502 upstream_unreachable` to the model endpoint | The KVM hosts cannot reach the endpoint's address — the usual case is an internal LiteLLM instance outside their ranges. Operator adds its range to `MOCA_EGRESS_PERMIT_CIDRS`. |
 | `502 upstream_unverified` | The proxy cannot verify the destination's certificate — an internal model endpoint with a private CA. Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
 | `fetch failed (ENOTFOUND)` from mocactl or Pi inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks) turns it on. |
-| Pi: model not found / no provider `demo` | The `-m "demo/$MODEL"` pattern does not match models.json: check that step 3 wrote `$MODEL`/`$MODEL_API` as you meant them (`cat /workspace/state/home/.pi/agent/models.json` in A), and that step 4b sources the same `state/env`. |
+| Pi: model not found / no provider `demo` | The `--model "demo/$MODEL"` pattern does not match models.json: check that step 3 wrote `$MODEL`/`$MODEL_API` as you meant them (`cat /workspace/state/home/.pi/agent/models.json` in A), and that step 4b sources the same `state/env`. |
 | `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 2's control-plane pair, wait out the cache, re-run the step. |
 | Step 5's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure: the inner `up` (4a) wrote harness configs into A, and a patch touching them is applied not at all. Step 5's save-and-`git apply --exclude` flow exists for exactly this. |
 | Step 5's `git apply`: `patch does not apply` for `AGENTS.md`, `already exists in working directory` for `CLAUDE.md` | Expected if the excludes were left off: step 3's `up` already wrote the identical sbx section and `CLAUDE.md` on the laptop. `git apply` is atomic, so nothing was applied — `note.txt` included. Re-run with `--exclude=AGENTS.md --exclude=CLAUDE.md` added, as in step 5's block. |
