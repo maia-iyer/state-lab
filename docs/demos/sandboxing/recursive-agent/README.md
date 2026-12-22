@@ -293,15 +293,21 @@ The fifth check is this demo's addition, the model credential — the whole
 credential story in one line: A sends no key at all (no header, no env), yet the call
 authenticates, because the proxy presents yours to `$MODEL_ENDPOINT`. Any
 answer but `401` means it worked (LiteLLM, OpenAI-compatible endpoints
-and the Anthropic API all serve `/v1/models`; if your `MODEL_ENDPOINT`
-carries its own path, the `/v1` an OpenAI-compatible base usually
-includes, the URL doubles up — a `404` still proves the swap, or trim the
-path to suit):
+and the Anthropic API all serve a models list; the `case` in the block
+appends the rest of the path to whichever style your `MODEL_ENDPOINT`
+carries — with or without its own trailing `/v1` — so the URL cannot
+double up):
 
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
   set -a; . /workspace/state/env; set +a
-  curl -s -o /dev/null -w "model endpoint: %{http_code}\n" "$MODEL_ENDPOINT/v1/models"
+  # $MODEL_ENDPOINT may already end in /v1 (OpenAI-compatible) or not
+  # (Anthropic-style) — append the rest of the path accordingly:
+  case "$MODEL_ENDPOINT" in
+    */v1|*/v1/) MODELS_URL="$MODEL_ENDPOINT/models" ;;
+    *)           MODELS_URL="$MODEL_ENDPOINT/v1/models" ;;
+  esac
+  curl -s -o /dev/null -w "model endpoint: %{http_code}\n" "$MODELS_URL"
 '
 ```
 
