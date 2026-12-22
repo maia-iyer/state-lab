@@ -194,6 +194,7 @@ from there too. It also writes `agent-config.json` and harness configs for
 sandboxes; this demo configures Pi by hand, so ignore them:
 
 ```bash
+# $ROOT and $TEMPLATE are step 0/1's — same shell (or re-capture ROOT now):
 mocactl sbx up --template "$TEMPLATE"
 A=$(jq -r .id "$ROOT/.sbx/sandbox.json")
 echo "A = $A"
