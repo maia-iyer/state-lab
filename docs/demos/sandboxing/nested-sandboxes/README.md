@@ -201,10 +201,9 @@ mocactl sbx run --sandbox "$A" -- \
   env MOCACTL_SBX_URL="https://$API_HOST" bash -c '
   mkdir -p /workspace/state/home/.config/mocactl
   printf "%s\n" "MOCACTL_SBX_URL=$MOCACTL_SBX_URL" > /workspace/state/env
-  # A refresh-less cached login: the token is the published placeholder
-  # (a deliberate non-secret — the SBX0 constant the secret scanner knows),
-  # the expiry is far future, and no refresh token exists. mocactl is built
-  # to serve this state: it sends the bearer as-is and never tries to
+  # A refresh-less cached login — placeholder token (a published
+  # non-secret, hence the gitleaks:allow below), far-future expiry, no
+  # refresh token: mocactl sends the bearer as-is and never tries to
   # refresh; a 401 surfaces as a clean "unauthorized":
   printf "{\"apiToken\":\"moca-placeholder\",\"controlPlaneUrl\":\"%s\",\"expiresAt\":2000000000}\n" \
     "$MOCACTL_SBX_URL" > /workspace/state/home/.config/mocactl/sbx-auth.json # gitleaks:allow
@@ -251,10 +250,9 @@ mocactl sbx run --sandbox "$A" -- bash -c '
   curl -s -o /dev/null -w "control plane: %{http_code}\n" \
     -H "Authorization: Bearer moca-placeholder" "$MOCACTL_SBX_URL/v1/discovery" # gitleaks:allow
 
-  # 4. The mocactl in A reaches the control plane: it is a Node program,
-  #    the guest has no DNS, and Node fetch ignores the forwarder
-  #    https_proxy unless NODE_USE_ENV_PROXY (above) says otherwise —
-  #    every mocactl call in step 4 dies ENOTFOUND without it.
+  # 4. The mocactl in A reaches the control plane — it is a Node program,
+  #    so it needs NODE_USE_ENV_PROXY (set above; the paragraph below
+  #    explains why):
   HOME=/workspace/state/home \
     mocactl sbx list >/dev/null && echo "mocactl: control plane reachable"
 '
@@ -375,14 +373,12 @@ apply everything except those paths:
 
 ```bash
 mocactl sbx pull -o /tmp/a-to-laptop.patch   # A's changes, saved not applied
-# Skim it: B's work (note.txt), the harness configs written in 5a — and the
-# sbx section in AGENTS.md plus a new CLAUDE.md, which 5a's up also wrote
-# into A. The refusal names the exact paths; for this repo they are the six
-# below. AGENTS.md and CLAUDE.md are excluded for a second reason: step
-# 4's up already wrote the identical text on this laptop, and git apply is
-# atomic — leave them in and their collision ("patch does not apply",
-# "already exists in working directory") vetoes the whole patch, note.txt
-# included:
+# Skim it: B's work (note.txt), the harness configs 4a's up wrote into A,
+# and the AGENTS.md sbx section plus new CLAUDE.md. The latter collide with
+# what step 3's up already wrote on this laptop, and git apply is atomic —
+# one collision ("patch does not apply", "already exists in working
+# directory") vetoes the whole patch, note.txt included. The refusal names
+# the exact paths; for this repo, the excludes:
 git -C "$ROOT" apply \
   --exclude=.bob/mcp.json --exclude=.bob/settings.json \
   --exclude=.mcp.json --exclude=.pi/mcp.json --exclude=.pi/settings.json \
@@ -451,33 +447,28 @@ work.
 
 | Symptom | Meaning |
 | ------- | ------- |
-| `this sandbox service does not offer egress credentials` (step 0) | The feature is off on the deployment. Operator action; nothing later in the demo can work around it. |
-| `mocactl sbx policy` failed (step 1) | The deployment has no template store. Operator action; this demo builds its own template, so it cannot run without one. |
-| `403 templates_not_enabled` on create (step 1) | No memory allowance is set for you (0 of 0 MiB). An admin gives it; `mocactl sbx quota` shows the line. |
-| `429 quota_exceeded` on create (step 1) | A `templates` or `buildsQueued` quota slot is full (`mocactl sbx quota`). Retire a template you no longer need, or wait out a queued build. |
+| `403 templates_not_enabled` / `429 quota_exceeded` on create (step 1) | Quota, not malfunction: no memory allowance is set for you (an admin gives it; `mocactl sbx quota` shows the line), or a `templates`/`buildsQueued` slot is full — retire a template you no longer need, or wait out a queued build. (The other stop-conditions explain themselves where they happen: the step-0 feature check, and `setup.sh`'s own policy and GHCR-visibility errors.) |
 | `activate` exits 1: worker not installed (step 1) | The deployment has no template auto-install. An operator must install the build's worker; `mocactl sbx templates show no-agent-demo` says which. |
 | `podman push` to ghcr.io refused (`denied`) | Not logged in, or the PAT lacks `write:packages`. `podman login ghcr.io` with a PAT that has it. |
-| `setup.sh`: "the package is not publicly readable" | The GHCR package is private and the template build host pulls it anonymously. Flip it public (GitHub: Packages → `no-agent-demo` → Package settings → Change visibility → Public), then re-run `../common/setup.sh`. |
 | `podman build` cannot pull `ghcr.io/rossoctl/moca-remote-worker` | The base image needs ghcr.io pull auth: `podman login ghcr.io`. |
 | No `forwarder: listening` (step 3) | The template's guests have no egress forwarder. The spec asks for egress, so this is the deployment's egress proxy off for them — operator action. |
 | `403 destination_denied` | Not allow-all: the host you reached for is not on `moca-egress`'s allowlist. Operator action. |
 | `control plane: 401` (step 3) | The placeholder was **not** swapped: the credential is missing/stale (re-store, wait out the 60 s cache), the destination host does not match `$API_HOST`, or the feature is off. |
 | `502 upstream_unverified` | The proxy cannot verify the control plane's certificate (private CA). Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
-| `fetch failed (ENOTFOUND)` from mocactl inside a sandbox | The guest has no DNS, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks; Node ≥ 24 or the v22 LTS backport) turns it on. |
+| `fetch failed (ENOTFOUND)` from mocactl inside a sandbox | No DNS in the guest, and Node `fetch` ignores the forwarder's `https_proxy` — step 3's paragraph. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks; Node ≥ 24 or the v22 LTS backport) turns it on. |
 | `401`/`unauthorized` mid-session (step 4) | The stored API token expired (~15 min). Re-run step 2, wait out the cache, re-run the step. |
-| Step 5's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure: the inner `up` (4a) wrote harness configs into A, and a patch touching them is applied not at all. Step 5's save-and-`git apply --exclude` flow exists for exactly this. |
-| Step 5's `git apply`: `patch does not apply` for `AGENTS.md`, `already exists in working directory` for `CLAUDE.md` | Expected if the excludes were left off: step 3's `up` already wrote the identical sbx section and `CLAUDE.md` on the laptop. `git apply` is atomic, so nothing was applied — `note.txt` included. Re-run with `--exclude=AGENTS.md --exclude=CLAUDE.md` added, as in step 5's block. |
+| Step 5's `pull --apply` refuses: "local agent configuration … a pull never writes them; nothing was changed" | Expected, not a failure — step 5's save-and-`git apply --exclude` flow exists for exactly this refusal. |
+| Step 5's `git apply`: `patch does not apply` for `AGENTS.md`, `already exists in working directory` for `CLAUDE.md` | The `AGENTS.md`/`CLAUDE.md` excludes were left off. Nothing was applied (`git apply` is atomic); re-run with them, as in step 5's block. |
 | A command in step 4 killed at ~14 min | The Exec timeout cap: token lifetime − 60 s. Split the work, or have the operator raise the token lifetime (5–60 min). |
 | `retire` refused `409 build_in_use` (teardown) | A sandbox still runs on the template. Destroy A (it destroys B with it), then re-run `../common/teardown.sh`. |
 | `create` refused, quota | A + B + your other `up` worktrees share the 3-per-person default. `mocactl sbx list` shows them. |
 
 ## What this demo does not claim
 
-- **Scoped delegation.** The injected token carries your full
-  sandbox-service scope for its ~15-minute life; the audit log shows the
-  calls as you, with no on-behalf-of principal. A narrowed, attributed grant
-  ("may create sandboxes in template X") is the credential story still to be
-  built — the shape is sketched in moca's ADR-0050 phase 2.
+- **Scoped delegation.** The honest trade the intro names, spelled out as
+  the boundary it is: a narrowed, attributed grant ("may create sandboxes
+  in template X") is the credential story still to be built — the shape is
+  sketched in moca's ADR-0050 phase 2.
 - **Templates from inside.** A sandbox's mocactl can only *use* templates;
   this demo's is made on the laptop (step 1), where your full login lives.
   The injected token would authorize the same create from inside A — it
