@@ -109,95 +109,80 @@ B needs none of these; it boots from the deployment's `default` template.
 
 ## 2. Store the credentials (the model key once; the control-plane token per session, ~15 min)
 
-Five settings for the model: three are **yours to choose**, two are **matched
-to the endpoint** — pick the pair its row names, change nothing else:
+Five settings for the model. Three are **yours to choose**: `MODEL_ENDPOINT`,
+where the agent's model calls go — an internal LiteLLM instance, the public
+Anthropic API, any OpenAI-compatible or Anthropic-style gateway (keep any
+path prefix in it: pi uses the value verbatim as its base URL, and
+OpenAI-compatible endpoints typically live under `/v1`; the Anthropic API
+does not); `MODEL`, the model id the endpoint serves (for LiteLLM, a name
+from its model list); and `MODEL_KEY`, the endpoint API key, set from
+wherever you keep it — it reaches mocactl via stdin below, never argv. Two
+are **matched to the endpoint**, not free choices — pick the pair its row
+names, change nothing else:
+
+| endpoint | `MODEL_API` | `MODEL_KIND` |
+| -------- | ----------- | ------------ |
+| internal LiteLLM / OpenAI-compatible | `openai-completions` | `bearer` |
+| Anthropic API (api.anthropic.com) | `anthropic-messages` | `api-key` |
+
+`MODEL_API` is the API family pi speaks to the endpoint (pi's own names);
+`MODEL_KIND` is the header the egress proxy presents the key in. Both track
+the endpoint's auth: LiteLLM and OpenAI-compatible gateways read
+`Authorization: Bearer`, the Anthropic API reads `x-api-key`.
 
 ```bash
-# Yours to choose — the three things only you know:
-#
-#   MODEL_ENDPOINT  where the agent model calls go: an internal LiteLLM
-#                   instance, the public Anthropic API, any OpenAI-
-#                   compatible or Anthropic-style gateway. Keep any path
-#                   prefix in it: pi uses the value verbatim as its base
-#                   URL, and OpenAI-compatible endpoints typically live
-#                   under /v1 (the Anthropic API does not)
-#   MODEL           the model id the endpoint serves (for LiteLLM, a name
-#                   from its model list)
-#   MODEL_KEY       the endpoint API key, exported from wherever you keep
-#                   it — it reaches mocactl via stdin below, never argv
-#
-# Matched to the endpoint — not free choices:
-#
-#   endpoint                           MODEL_API            MODEL_KIND
-#   internal LiteLLM / OpenAI-compat    openai-completions    bearer
-#   Anthropic API (api.anthropic.com)   anthropic-messages    api-key
-#
-# MODEL_API is the API family pi speaks to the endpoint (pi's own
-# names); MODEL_KIND is the header the egress proxy presents the key in.
-# Both track the endpoint auth: LiteLLM and OpenAI-compatible gateways
-# read Authorization: Bearer, the Anthropic API reads x-api-key.
 MODEL_ENDPOINT=https://litellm.corp.example/v1
 MODEL=claude-sonnet-4-5
-export MODEL_KEY
 MODEL_API=openai-completions
 MODEL_KIND=bearer
-
-# The endpoint's host, for the credential's destination (host[:port] is
-# fine; a path prefix rides along harmlessly — the sed below strips it):
-MODEL_HOST=$(printf '%s' "$MODEL_ENDPOINT" | sed 's#^[a-z]*://##; s#/.*##')
-echo "$MODEL_HOST"
 ```
 
 Then the two stores. The model key rides in from stdin — never argv, never a
-file in the repo — and stays stored until you delete it (the teardown does):
+file in the repo — and stays stored until you delete it (the teardown does);
+its credential's destination is the endpoint's host, scheme and path
+stripped. The control-plane token is minted fresh by using the service (any
+15-minute window starts here):
 
 ```bash
-# The model key (bearer presents it as Authorization: Bearer; api-key as
-# x-api-key — pi sends the placeholder either way, and the proxy
-# overwrites it in flight):
+MODEL_HOST=${MODEL_ENDPOINT#*://}
+MODEL_HOST=${MODEL_HOST%%/*}
+mocactl sbx list >/dev/null
 printf %s "$MODEL_KEY" \
   | mocactl sbx credentials add sbx-model --host "$MODEL_HOST" --kind "$MODEL_KIND"
-
-# The control-plane token. Mint a fresh one by using the service, then
-# store it (any 15-minute window starts here):
-mocactl sbx list >/dev/null
 jq -r .apiToken ~/.config/mocactl/sbx-auth.json \
   | mocactl sbx credentials add sbx-cp --host "$API_HOST" --kind bearer
 ```
 
 ## 3. Sandbox A — create, write its state, verify
 
+`up` pushes the whole work tree from `$ROOT` and binds there — read A's id
+from there too. It also writes `agent-config.json` and harness configs for
+sandboxes; this demo configures Pi by hand, so ignore them:
+
 ```bash
-# A. mocactl pushes the whole work tree from $ROOT and binds there — read
-# the id from there too (it also writes agent-config.json, harness configs
-# for sandboxes; this demo configures Pi by hand, so ignore it):
 mocactl sbx up --template "$TEMPLATE"
 A=$(jq -r .id "$ROOT/.sbx/sandbox.json")
 echo "A = $A"
+```
 
-# A's state, in one command: the two files mocactl inside A needs, plus
-# Pi's model config — everything else A needs (Node, mocactl, Pi) came
-# baked into the image step 1 built. No secret among them: the key Pi
-# presents is the published placeholder. The values ride in as env on the
-# command line (run quotes each argument, so a compound command goes
-# through bash -c):
+Then A's state, in one command: the env file and cached login mocactl
+inside A needs, plus Pi's model config — everything else A needs (Node,
+mocactl, Pi) came baked into the image step 1 built. No secret among them:
+the key Pi presents is the published placeholder. The values ride in as env
+on the command line (`run` quotes each argument, so a compound command goes
+through `bash -c`):
+
+```bash
 mocactl sbx run --sandbox "$A" -- \
   env MOCACTL_SBX_URL="https://$API_HOST" \
       MODEL_ENDPOINT="$MODEL_ENDPOINT" MODEL="$MODEL" MODEL_API="$MODEL_API" \
   bash -c '
   mkdir -p /workspace/state/home/.config/mocactl /workspace/state/home/.pi/agent
   printf "%s\n" "MOCACTL_SBX_URL=$MOCACTL_SBX_URL" \
-                "MODEL_ENDPOINT=$MODEL_ENDPOINT" "MODEL=$MODEL" > /workspace/state/env
-  # A refresh-less cached login — the nested demo's step 3 tells the story
-  # (placeholder token, far-future expiry, no refresh token; the trailing
-  # comment marks the placeholder for the secret scanner):
+                "MODEL_ENDPOINT=$MODEL_ENDPOINT" "MODEL=$MODEL" \
+                "HOME=/workspace/state/home" "NODE_USE_ENV_PROXY=1" > /workspace/state/env
   printf "{\"apiToken\":\"moca-placeholder\",\"controlPlaneUrl\":\"%s\",\"expiresAt\":2000000000}\n" \
     "$MOCACTL_SBX_URL" > /workspace/state/home/.config/mocactl/sbx-auth.json # gitleaks:allow
-  # Pi model config — one custom provider naming your endpoint and model,
-  # in the minimal shape (the paragraph below covers fuller catalogs).
-  # Pi reads it from ~/.pi/agent/models.json under HOME=/workspace/state/home.
-  # The apiKey is the same published placeholder: the egress proxy swaps it
-  # for the real key in flight, so no real key is ever written in A:
   printf "{\"providers\":{\"demo\":{\"baseUrl\":\"%s\",\"api\":\"%s\",\"apiKey\":\"moca-placeholder\",\"models\":[{\"id\":\"%s\"}]}}}\n" \
     "$MODEL_ENDPOINT" "$MODEL_API" "$MODEL" > /workspace/state/home/.pi/agent/models.json # gitleaks:allow
 '
@@ -208,10 +193,24 @@ between them — which is why the state lives under `/workspace/state`,
 written after the sandbox exists and kept out of every push (step 4a does
 that); the [nested demo's step
 3](../nested-sandboxes/README.md#3-sandbox-a--create-write-its-state-verify)
-tells the rest. Pi's session state lands under the same
-`/workspace/state/home`, so it carries across A's fresh VMs too. None of the
-three files holds a real secret: both tokens are the placeholder, and the
-egress proxy injects the real credentials at call time.
+tells the rest. Three files, none holding a real secret — both tokens are
+the placeholder, and the egress proxy injects the real credentials at call
+time:
+
+- `state/env` — everything a fresh VM in A needs: the two endpoint
+  settings and the model id, plus `HOME` (the cached login and Pi's
+  session state both live under `/workspace/state/home`, so they carry
+  across A's fresh VMs too) and `NODE_USE_ENV_PROXY` (no DNS in the guest
+  — Node's `fetch` needs the forwarder, Pi and the inner mocactl
+  included). Every block below just sources it.
+- `state/home/.config/mocactl/sbx-auth.json` — a refresh-less cached
+  login: placeholder token, far-future expiry, no refresh token.
+- `state/home/.pi/agent/models.json` — one custom provider naming your
+  endpoint and model, read by Pi from `~/.pi/agent/models.json` under that
+  `HOME`; its `apiKey` is the placeholder.
+
+The `# gitleaks:allow` trailers in the block mark the two placeholder
+tokens as deliberate non-secrets for the secret scanner.
 
 The minimal model entry is all Pi needs to run one model; it fills in
 conservative defaults for the metadata it lacks (a 128 000-token context
@@ -224,26 +223,23 @@ Then the preflight that needed a sandbox: run the nested demo's [step 3
 preflight
 block](../nested-sandboxes/README.md#3-sandbox-a--create-write-its-state-verify)
 verbatim — same four checks, same expected lines — plus the one check this
-demo adds, the model credential:
+demo adds, the model credential. It is the whole credential story in one
+line: A sends no key at all (no header, no env), yet the call
+authenticates, because the proxy presents yours to `$MODEL_ENDPOINT`. Any
+answer but `401` means it worked (LiteLLM, OpenAI-compatible endpoints
+and the Anthropic API all serve `/v1/models`; if your `MODEL_ENDPOINT`
+carries its own path, the `/v1` an OpenAI-compatible base usually
+includes, the URL doubles up — a `404` still proves the swap, or trim the
+path to suit):
 
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
   set -a; . /workspace/state/env; set +a
-  # The whole credential story in one line: A sends no key at all (no
-  # header, no env), yet the call authenticates, because the proxy
-  # presents yours to $MODEL_ENDPOINT. Any answer but 401 means it worked
-  # (LiteLLM, OpenAI-compatible endpoints and the Anthropic API all serve
-  # /v1/models; if your MODEL_ENDPOINT carries its own path, the /v1 an
-  # OpenAI-compatible base usually includes, the URL doubles up — a 404
-  # still proves the swap, or trim the path to suit):
   curl -s -o /dev/null -w "model endpoint: %{http_code}\n" "$MODEL_ENDPOINT/v1/models"
 '
 ```
 
 Expected, added to the nested demo's four lines: `model endpoint: 200`.
-(The no-DNS / `NODE_USE_ENV_PROXY` story behind its fourth check is the
-nested demo's step 3 paragraph; the same holds for Pi here, and one level
-down in B.)
 
 ## 4. The recursive session, by hand
 
@@ -252,24 +248,16 @@ one ~15-minute credential window (re-store per step 2 if you pause). Every
 command is a fresh VM in A; `/workspace` — the repo, the state — carries
 across.
 
-**4a. Inside A: create B and push the repo.**
+**4a. Inside A: create B and push the repo.** The exclude keeps `state/`
+out of the push — its three files are useless in B and would ride back in
+every patch (the nested demo's 4a explains the mechanism). B runs no
+mocactl, no Node and no Pi, so the deployment `default` is enough for it:
 
 ```bash
 mocactl sbx run --sandbox "$A" -- bash -c '
   set -a; . /workspace/state/env; set +a
-  export HOME=/workspace/state/home
   cd /workspace
-
-  # No DNS inside the sandbox — Node fetch needs the forwarder (see step 3):
-  export NODE_USE_ENV_PROXY=1
-
-  # Keep state/ out of the push — its three files (two placeholders, no
-  # secrets) are useless in B and would ride back in every patch (the
-  # nested demo's 4a explains the mechanism):
   echo "state/" >> .git/info/exclude
-
-  # B runs no mocactl, no Node and no Pi, so the deployment default is
-  # enough for it:
   mocactl sbx up
 '
 ```
@@ -286,12 +274,7 @@ does happens in B.
 ```bash
 mocactl sbx run --sandbox "$A" --timeout 800 -- bash -c '
   set -a; . /workspace/state/env; set +a
-  export HOME=/workspace/state/home
   cd /workspace
-
-  # No DNS inside the sandbox — Pi model calls and the inner mocactl are
-  # Node fetch (see step 3):
-  export NODE_USE_ENV_PROXY=1
   pi -p -a --model "demo/$MODEL" "Fix the failing test and run the suite"
 '
 ```
@@ -335,17 +318,18 @@ Inside A first: the [nested demo's teardown
 block](../nested-sandboxes/README.md#teardown), verbatim — A created B, so
 A tears B down (the bare `rm` resolves A's own binding, no id needed).
 
-Then on the laptop: destroy A, delete both credentials, and retire the
-template:
+Then on the laptop: destroy A (the bare `rm`, run from this directory — it
+checks for unpulled changes first), delete both credentials — revoking the
+model key at its provider too, if you are done with it — retire the
+template, and clear the build's laptop-side leftovers (`../common/kit` is
+gitignored, but there is no reason to keep a Node tarball and a Pi install
+around):
 
 ```bash
-mocactl sbx rm                # run from this directory: A (checks for unpulled changes first)
+mocactl sbx rm
 mocactl sbx credentials delete sbx-cp
-mocactl sbx credentials delete sbx-model   # and revoke the key at the provider if done with it
+mocactl sbx credentials delete sbx-model
 ../common/teardown.sh agent
-
-# Clean up the laptop-side leftovers of the template build (gitignored,
-# but no reason to keep a Node tarball and a Pi install around):
 rm -rf ../common/kit
 unset MODEL_KEY
 ```
@@ -358,8 +342,8 @@ deleted, and `../common/kit/` holds a Pi install worth clearing.
 ## 6. What's left, after teardown
 
 ```bash
-cat "$DEMO/note.txt"                         # the agent's work, now on your laptop
-git -C "$ROOT" status --short                # ?? note.txt — and nothing else
+cat "$DEMO/note.txt"
+git -C "$ROOT" status --short
 ```
 
 No pathspec on the `git status`: the point is that nothing else shows. The
@@ -381,7 +365,7 @@ demo's own additions:
 | `model endpoint: 401` (step 3) | The model key was **not** presented: the credential is missing (re-store, wait out the 60 s cache), `--host` does not match the endpoint's host, or `--kind` does not match what the endpoint reads (`api-key` for x-api-key, `bearer` for Authorization). |
 | `502 upstream_unreachable` to the model endpoint | The KVM hosts cannot reach the endpoint's address — the usual case is an internal LiteLLM instance outside their ranges. Operator adds its range to `MOCA_EGRESS_PERMIT_CIDRS`. |
 | `502 upstream_unverified` (model endpoint) | The proxy cannot verify the endpoint's certificate — an internal model endpoint with a private CA. Operator sets `MOCA_EGRESS_UPSTREAM_CA`. |
-| `fetch failed (ENOTFOUND)` from Pi inside a sandbox | Same cause as the nested demo's mocactl row: no DNS in the sandbox, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (set in the step 3/4 blocks) turns it on. |
+| `fetch failed (ENOTFOUND)` from Pi inside a sandbox | Same cause as the nested demo's mocactl row: no DNS in the sandbox, and Node's `fetch` ignores the forwarder's `https_proxy`. `NODE_USE_ENV_PROXY=1` (a line in `state/env`) turns it on. |
 | Pi: model not found / no provider `demo` | The `--model "demo/$MODEL"` pattern does not match models.json: check that step 3 wrote `$MODEL`/`$MODEL_API` as you meant them (`cat /workspace/state/home/.pi/agent/models.json` in A), and that step 4b sources the same `state/env`. |
 
 ## What this demo does not claim
