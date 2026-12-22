@@ -21,8 +21,21 @@ level.
 
 This demo extends [`../nested-sandboxes/`](../nested-sandboxes/README.md),
 which runs the same recursion with plain hand-run commands and no model key.
-Its README carries the shared explanations this one links to instead of
-repeating; read it first if anything below moves too fast.
+Its README carries the shared background; every command this demo needs is
+on this page, so it can be run from here alone. Read that one first if
+anything below moves too fast.
+
+Everything between the bracket scripts is run **by hand**: each block is
+one copy-paste command on your laptop (or, where marked, inside a
+sandbox). Run the laptop blocks in **one shell, from this directory** —
+`docs/demos/sandboxing/recursive-agent`, *not* the repo root — the work
+you pull back in step 5 lands here. The `$VARIABLES` set along the way
+(`$ROOT`, `$TEMPLATE`, `$API_HOST`, `$A`) are reused by later blocks. One
+path rule to know: `mocactl` resolves everything to the **git work-tree
+root** — it pushes the whole tree from there, and writes its `.sbx/`
+binding there — no matter which subdirectory you are in; the blocks below
+capture the root once (`$ROOT`, step 0) and use it wherever a laptop-side
+path needs to line up.
 
 ## What credentials are needed and how they are used
 
@@ -47,23 +60,36 @@ store.
 
 ## What you need
 
-On the laptop, everything the
-[`../nested-sandboxes/`](../nested-sandboxes/README.md#what-you-need) demo
-lists — `mocactl` logged in, `jq`, `podman` with ghcr.io push access, a git
-work tree (a failing test the agent can fix is a good demo task) — plus the
-agent's two additions:
+On the laptop:
 
+- `mocactl`, logged in to the sandbox service
+  (`mocactl sbx login --control-plane-url https://<api-host>`, done once).
+- `jq`.
+- `podman`, logged in to ghcr.io (`podman login ghcr.io` with a GitHub
+  PAT that has `write:packages`) — step 1 builds the demo's image and
+  pushes it there, under `GHCR_OWNER` (your GitHub username, set in
+  step 1).
+- A git work tree to work in — a failing test the agent can fix is a
+  good demo task. mocactl pushes the whole work tree, not just this
+  directory.
 - `npm` (Node 22+) — step 1 installs Pi into the demo's image.
 - A model to run the agent on: an **endpoint**, a **model id**, and an
   **API key** — any OpenAI-compatible or Anthropic-style gateway. Step 2
   sets them as shell variables and stores the key as a credential; the key
   rides in from stdin, never argv or a file in the repo.
 
-On the sandbox service instance (verified in step 0, not assumed): the
-[nested demo's list](../nested-sandboxes/README.md#what-you-need) — version,
-egress credentials, egress allowlisting, a template store, a memory
-allowance — plus one more:
+On the sandbox service instance (verified in step 0, not assumed):
 
+- Version **v0.12.0 or later**.
+- **Egress credentials enabled** (`SBX_EGRESS_CREDENTIALS=1`).
+- **Allow-all egress** (`MOCA_EGRESS_ALLOW="*"`), or at minimum the
+  control-plane API host and your model endpoint's host (plus whatever
+  hosts B's work needs).
+- **A template store** — `mocactl sbx policy` must answer, not `400`
+  (step 1 checks).
+- **A memory allowance for you** — an admin gives it; step 1's build is
+  charged to it while it stands active (`mocactl sbx quota` shows the
+  line).
 - **Your model endpoint reachable from the KVM hosts** — free if you use a
   public API; for an internal instance, the operator adds its address range
   to `MOCA_EGRESS_PERMIT_CIDRS` and, if its certificate is signed privately,
@@ -72,13 +98,20 @@ allowance — plus one more:
 
 ## 0. Preflight — verify, don't assume
 
-Run the [nested demo's step
-0](../nested-sandboxes/README.md#0-preflight--verify-dont-assume) blocks
-verbatim — the credentials-presets check, `$ROOT`, and `$API_HOST` — then
-point `$DEMO` here instead, because this demo's `note.txt` lands in this
-directory:
-
 ```bash
+# The credentials feature is on. "does not offer egress credentials" =
+# stop: the operator must enable it before this demo can work.
+mocactl sbx credentials presets
+
+# mocactl's pushes and bindings live at the git work-tree root; capture it
+# once (works from any subdirectory of the tree):
+ROOT=$(git rev-parse --show-toplevel)
+
+# The control-plane host, used throughout, from your own login:
+API_HOST=$(jq -r .controlPlaneUrl ~/.config/mocactl/sbx-auth.json | sed 's#https://##; s#/$##')
+echo "$API_HOST"
+
+# This demo's directory — where the pulled note.txt (steps 4b/5) lands:
 DEMO=$ROOT/docs/demos/sandboxing/recursive-agent
 ```
 
@@ -135,13 +168,14 @@ MODEL_ENDPOINT=https://litellm.corp.example/v1
 MODEL=claude-sonnet-4-5
 MODEL_API=openai-completions
 MODEL_KIND=bearer
+MODEL_KEY=<your endpoint API key>   # yours to fill in — the key stored below
 ```
 
 Then the two stores. The model key rides in from stdin — never argv, never a
 file in the repo — and stays stored until you delete it (the teardown does);
 its credential's destination is the endpoint's host, scheme and path
-stripped. The control-plane token is minted fresh by using the service (any
-15-minute window starts here):
+stripped. The control-plane token is minted fresh by using the service
+(any 15-minute window starts here; `$API_HOST` is step 0's):
 
 ```bash
 MODEL_HOST=${MODEL_ENDPOINT#*://}
@@ -219,12 +253,43 @@ a fuller catalog, write the richer shape into the same file by hand (pi's
 model-config documentation lists the fields) — every value real except
 `apiKey`, which stays the placeholder.
 
-Then the preflight that needed a sandbox: run the nested demo's [step 3
-preflight
-block](../nested-sandboxes/README.md#3-sandbox-a--create-write-its-state-verify)
-verbatim — same four checks, same expected lines — plus the one check this
-demo adds, the model credential. It is the whole credential story in one
-line: A sends no key at all (no header, no env), yet the call
+Then the preflight that needed a sandbox — the nested demo's four checks,
+plus the one this demo adds (after the block). Each line names what it
+proves:
+
+```bash
+mocactl sbx run --sandbox "$A" -- bash -c '
+  set -a; . /workspace/state/env; set +a
+  export NODE_USE_ENV_PROXY=1
+
+  # 1. The egress forwarder exists (no "listening" = the template has no
+  #    egress; pick another template or stop):
+  (exec 3<>/dev/tcp/127.0.0.1/3128) && echo "forwarder: listening"
+
+  # 2. Egress reaches the world (403 destination_denied = not allow-all):
+  curl -s -o /dev/null -w "github: %{http_code}\n" https://api.github.com
+
+  # 3. The injected credential works (200 = the proxy swapped the
+  #    placeholder for your stored API token; 401 = it did not).
+  #    (The trailing comment marks the placeholder as a deliberate
+  #    non-secret for the secret scanner; it is the SBX0 published constant.)
+  curl -s -o /dev/null -w "control plane: %{http_code}\n" \
+    -H "Authorization: Bearer moca-placeholder" "$MOCACTL_SBX_URL/v1/discovery" # gitleaks:allow
+
+  # 4. The mocactl in A reaches the control plane — it is a Node program,
+  #    so it needs NODE_USE_ENV_PROXY (set above; the state/env bullet
+  #    explains why):
+  HOME=/workspace/state/home \
+    mocactl sbx list >/dev/null && echo "mocactl: control plane reachable"
+'
+```
+
+Expected: `forwarder: listening`, `github: 200`, `control plane: 200`,
+`mocactl: control plane reachable` (a harmless `EnvHttpProxyAgent is
+experimental` warning may precede the last).
+
+The fifth check is this demo's addition, the model credential — the whole
+credential story in one line: A sends no key at all (no header, no env), yet the call
 authenticates, because the proxy presents yours to `$MODEL_ENDPOINT`. Any
 answer but `401` means it worked (LiteLLM, OpenAI-compatible endpoints
 and the Anthropic API all serve `/v1/models`; if your `MODEL_ENDPOINT`
@@ -239,7 +304,7 @@ mocactl sbx run --sandbox "$A" -- bash -c '
 '
 ```
 
-Expected, added to the nested demo's four lines: `model endpoint: 200`.
+Expected: `model endpoint: 200`.
 
 ## 4. The recursive session, by hand
 
@@ -291,9 +356,16 @@ that fits.
 
 **4c. Inside A: bring B's work back, and look at what B reached.**
 
-Run the nested demo's [4c
-block](../nested-sandboxes/README.md#4-the-nested-session-by-hand)
-verbatim — the same `pull --apply` and `egress`. The expected answer is the
+```bash
+mocactl sbx run --sandbox "$A" -- bash -c '
+  set -a; . /workspace/state/env; set +a
+  cd /workspace
+  mocactl sbx pull --apply
+  mocactl sbx egress
+'
+```
+
+The expected answer is the
 same, and for a stronger reason: `0 events; complete; open (not sealed
 yet)` and the digest of the *empty* event log (`sha256:e3b0c442…`) —
 nothing in B reached any host at all, because the agent's model calls left
@@ -303,9 +375,25 @@ from A, not B.
 
 A plain `pull --apply` refuses here, by design, for the nested demo's
 reason — the inner `up` wrote harness configs into A, and a pull never
-writes local agent configuration. Run the [nested demo's step 5
-block](../nested-sandboxes/README.md#5-bring-the-work-home) verbatim: same
-patch file, same excludes. Skim the patch for B's work (`note.txt`) and the
+writes local agent configuration. So save the patch, review it, and
+apply everything except those paths:
+
+```bash
+mocactl sbx pull -o /tmp/a-to-laptop.patch   # A's changes, saved not applied
+# Skim it: B's work (note.txt), the harness configs 4a's up wrote into A,
+# and the AGENTS.md sbx section plus new CLAUDE.md. The latter collide with
+# what step 3's up already wrote on this laptop, and git apply is atomic —
+# one collision ("patch does not apply", "already exists in working
+# directory") vetoes the whole patch, note.txt included. The refusal names
+# the exact paths; for this repo, the excludes:
+git -C "$ROOT" apply \
+  --exclude=.bob/mcp.json --exclude=.bob/settings.json \
+  --exclude=.mcp.json --exclude=.pi/mcp.json --exclude=.pi/settings.json \
+  --exclude=opencode.json \
+  --exclude=AGENTS.md --exclude=CLAUDE.md /tmp/a-to-laptop.patch
+```
+
+Skim the patch for B's work (`note.txt`) and the
 harness configs 4a's `up` wrote into A.
 
 Two chained patches: B → A → laptop (`.sbx/` never rides in either, so
@@ -314,9 +402,17 @@ you're looking at is the work, not the session.
 
 ## Teardown
 
-Inside A first: the [nested demo's teardown
-block](../nested-sandboxes/README.md#teardown), verbatim — A created B, so
-A tears B down (the bare `rm` resolves A's own binding, no id needed).
+Inside A first — A created B, A drove B, A pulled B's work back, so A
+tears B down (4c's pull left nothing unpulled, and the bare `rm` resolves
+A's own binding, `.sbx/` at `/workspace`, so no id is needed):
+
+```bash
+mocactl sbx run --sandbox "$A" -- bash -c '
+  set -a; . /workspace/state/env; set +a
+  cd /workspace
+  mocactl sbx rm
+'
+```
 
 Then on the laptop: destroy A (the bare `rm`, run from this directory — it
 checks for unpulled changes first), delete both credentials — revoking the
